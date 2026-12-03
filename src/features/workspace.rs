@@ -72,6 +72,8 @@ impl Surface {
     fn icon(&self) -> &'static str {
         match self {
             Self::Home => icons::FOLDER_WITH_FILES,
+            // A remote copy, read-only, looks like what it is for: viewing.
+            Self::Repo { path, .. } if crate::git::remote_copy::is_copy(path) => icons::EYE,
             Self::Repo { .. } => icons::GIT_BRANCH,
             Self::Settings { .. } => icons::SETTINGS_01,
         }

@@ -5,9 +5,14 @@
 //! with nothing open there is nothing else to show, and with something open it
 //! is still how another project is reached.
 //!
-//! The three actions are three modes of the same card stack. Cloning and
-//! creating ask for what they need in place, instead of opening a dialog over
-//! a screen that is already doing nothing else.
+//! The actions are modes of the same card stack. Cloning, creating and
+//! viewing a remote ask for what they need in place, instead of opening a
+//! dialog over a screen that is already doing nothing else.
+//!
+//! Viewing a remote opens it without cloning it into the user's folders: a
+//! copy without file contents in Rama's own folder, read-only (see
+//! `crate::git::remote_copy`). Its row in Recent says what it takes on disk,
+//! and its ✕ deletes it.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +46,7 @@ enum Mode {
     Main,
     Clone,
     Create,
+    Remote,
 }
 
 pub struct Welcome {
@@ -50,6 +56,11 @@ pub struct Welcome {
     clone_url: Entity<TextInput>,
     clone_target: Entity<TextInput>,
     create_path: Entity<TextInput>,
+    remote_url: Entity<TextInput>,
+    /// What each remote copy in Recent takes on disk, measured off the
+    /// main thread.
+    copy_sizes: std::collections::HashMap<String, u64>,
+    measuring: Option<Task<()>>,
     error: Option<SharedString>,
     busy: bool,
     /// A folder picker is up. A second click must not stack another one
@@ -72,6 +83,9 @@ impl Welcome {
         let create_path = cx.new(|cx| {
             TextInput::new("Folder for the new repository", window, cx).with_text_size(12.0)
         });
+        let remote_url = cx.new(|cx| {
+            TextInput::new("https://github.com/user/repo.git", window, cx).with_text_size(12.0)
+        });
         // A redraw per keystroke: the buttons below are enabled by what these
         // hold, so the screen has to follow them. Enter in a field is the
         // form's button.
@@ -84,20 +98,115 @@ impl Welcome {
                 }
                 cx.notify();
             }),
+            cx.subscribe(&remote_url, |welcome, _, event, cx| {
+                if *event == TextInputEvent::Submitted {
+                    welcome.open_remote(cx);
+                }
+                cx.notify();
+            }),
         ];
-        Self {
+        let mut welcome = Self {
             mode: Mode::Main,
             open_paths: Vec::new(),
             clone_url,
             clone_target,
             create_path,
+            remote_url,
+            copy_sizes: Default::default(),
+            measuring: None,
             error: None,
             busy: false,
             picking: false,
             task: None,
             focus_handle: cx.focus_handle(),
             _inputs: inputs,
+        };
+        welcome.measure_copies(cx);
+        welcome
+    }
+
+    /// Weigh the remote copies listed in Recent, off the main thread.
+    fn measure_copies(&mut self, cx: &mut Context<Self>) {
+        let copies: Vec<String> = recents::all(cx)
+            .into_iter()
+            .map(|entry| entry.path)
+            .filter(|path| crate::git::remote_copy::is_copy(path))
+            .collect();
+        if copies.is_empty() {
+            return;
         }
+        self.measuring = Some(cx.spawn(async move |this, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async move {
+                    copies
+                        .into_iter()
+                        .map(|path| {
+                            let size = crate::git::remote_copy::size(Path::new(&path));
+                            (path, size)
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                })
+                .await;
+            this.update(cx, |welcome, cx| {
+                welcome.copy_sizes = sizes;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Open a remote without cloning it: make its copy, or bring the one
+    /// there is up to date, then open that.
+    fn open_remote(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let url = self.remote_url.read(cx).text().trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::git::remote_copy::open(&url) })
+                .await;
+            this.update(cx, |welcome, cx| {
+                welcome.busy = false;
+                welcome.finish(result, cx);
+                welcome.measure_copies(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Delete a remote copy and its row. Not while its tab is open: the tab
+    /// is reading it.
+    fn delete_copy(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.open_paths.contains(&path) {
+            self.error = Some("Close its tab before deleting the copy.".into());
+            cx.notify();
+            return;
+        }
+        recents::remove(&path, cx);
+        self.copy_sizes.remove(&path);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let removed = cx
+                .background_executor()
+                .spawn(async move { crate::git::remote_copy::remove(Path::new(&path)) })
+                .await;
+            this.update(cx, |welcome, cx| {
+                if let Err(error) = removed {
+                    welcome.error = Some(error.to_string().into());
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn on_clone_field(
@@ -125,6 +234,10 @@ impl Welcome {
             }
             Mode::Create => {
                 let handle = self.create_path.read(cx).focus_handle(cx);
+                window.focus(&handle, cx)
+            }
+            Mode::Remote => {
+                let handle = self.remote_url.read(cx).focus_handle(cx);
                 window.focus(&handle, cx)
             }
         }
@@ -366,7 +479,24 @@ impl Welcome {
         let open_path = entry.path.clone();
         let forget_key_path = entry.path.clone();
         let forget_path = entry.path.clone();
-        let location = recents::display_path(&entry.path);
+        let copy = crate::git::remote_copy::is_copy(&entry.path);
+        // A copy is told by where it came from and what it takes, not by
+        // the folder of Rama's it sits in.
+        let location = match copy {
+            true => {
+                let from = Path::new(&entry.path)
+                    .strip_prefix(crate::git::remote_copy::root())
+                    .map(|rest| rest.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                match self.copy_sizes.get(&entry.path) {
+                    Some(size) => {
+                        format!("{from} · {}", crate::git::remote_copy::short_size(*size))
+                    }
+                    None => from,
+                }
+            }
+            false => recents::display_path(&entry.path),
+        };
         Button::new(id.clone())
             .group(id.clone())
             .accessibility_label(SharedString::from(format!("{} — {location}", entry.name)))
@@ -386,11 +516,16 @@ impl Welcome {
             }))
             // Delete forgets the focused row: the keyboard's way to the
             // button that only shows itself under the pointer.
-            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |welcome, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "delete" | "backspace") {
                     cx.stop_propagation();
-                    recents::remove(&forget_key_path, cx);
-                    cx.notify();
+                    match copy {
+                        true => welcome.delete_copy(forget_key_path.clone(), cx),
+                        false => {
+                            recents::remove(&forget_key_path, cx);
+                            cx.notify();
+                        }
+                    }
                 }
             }))
             .child(
@@ -400,13 +535,18 @@ impl Welcome {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icons::icon(icons::GIT_BRANCH).size(px(13.0)).text_color(
-                        if already_open {
+                    .child(
+                        icons::icon(match copy {
+                            true => icons::EYE,
+                            false => icons::GIT_BRANCH,
+                        })
+                        .size(px(13.0))
+                        .text_color(if already_open {
                             theme.accent
                         } else {
                             theme.text_muted
-                        },
-                    )),
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -454,7 +594,14 @@ impl Welcome {
             )
             .child(
                 Button::new(SharedString::from(format!("welcome-forget-{}", entry.path)))
-                    .accessibility_label("Remove from Recent")
+                    .accessibility_label(match copy {
+                        true => "Delete the copy",
+                        false => "Remove from Recent",
+                    })
+                    .tooltip(crate::ui::tip::tip(match copy {
+                        true => "Delete the copy from disk",
+                        false => "Remove from Recent",
+                    }))
                     // The row takes the keyboard (Delete); this is the
                     // pointer's shortcut to the same thing.
                     .focusable(false)
@@ -464,10 +611,15 @@ impl Welcome {
                     .opacity(0.0)
                     .group_hover(id, |style| style.opacity(0.8))
                     .hover(|style| style.bg(wash(0.12)))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |welcome, _, _, cx| {
                         cx.stop_propagation();
-                        recents::remove(&forget_path, cx);
-                        cx.notify();
+                        match copy {
+                            true => welcome.delete_copy(forget_path.clone(), cx),
+                            false => {
+                                recents::remove(&forget_path, cx);
+                                cx.notify();
+                            }
+                        }
                     }))
                     .child(
                         icons::icon(icons::CLOSE)
@@ -640,6 +792,15 @@ impl Welcome {
                 theme,
                 cx,
                 |welcome, window, cx| welcome.show(Mode::Clone, window, cx),
+            ))
+            .child(self.action_button(
+                "welcome-remote",
+                icons::EYE,
+                "View…",
+                "A remote, without cloning",
+                theme,
+                cx,
+                |welcome, window, cx| welcome.show(Mode::Remote, window, cx),
             ))
             .child(self.action_button(
                 "welcome-create",
@@ -816,6 +977,35 @@ impl Render for Welcome {
                         &theme,
                         cx,
                         |welcome, cx| welcome.create_repository(cx),
+                    )))
+                    .into_any_element()
+            }
+            Mode::Remote => {
+                let ready = !self.remote_url.read(cx).text().trim().is_empty() && !self.busy;
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(self.form_header("View a remote repository", &theme, cx))
+                    .child(
+                        div()
+                            .text_size(ui_rems(11.5))
+                            .text_color(theme.text_muted)
+                            .child(
+                                "Its branches, commits and changes, without cloning it. \
+                                 Rama keeps a copy without file contents, and opens it \
+                                 read-only.",
+                            ),
+                    )
+                    .child(self.field("Repository URL", self.remote_url.clone(), false, &theme, cx))
+                    .child(div().flex().child(self.primary_button(
+                        "welcome-remote-run",
+                        if self.busy { "Downloading…" } else { "View" },
+                        ready,
+                        &theme,
+                        cx,
+                        |welcome, cx| welcome.open_remote(cx),
                     )))
                     .into_any_element()
             }

@@ -141,7 +141,12 @@ impl BranchPicker {
         if name.as_str() == self.branch.as_ref() || self.busy {
             return;
         }
-        let Some(repo) = self.repo.clone() else {
+        // A remote copy is read-only: it has no checkout to switch.
+        let Some(repo) = self
+            .repo
+            .clone()
+            .filter(|repo| !crate::git::remote_copy::is_copy(repo))
+        else {
             return;
         };
         self.busy = true;

@@ -370,6 +370,11 @@ impl Item {
         self
     }
 
+    /// Whether running it leaves the repository as it was.
+    pub fn reads_only(&self) -> bool {
+        matches!(self.command, Command::Copy { .. } | Command::Browse { .. })
+    }
+
     pub fn danger(&self) -> bool {
         matches!(&self.gate, Gate::Confirm(q) if q.danger)
     }
@@ -611,6 +616,15 @@ pub fn menu_for(scene: &Scene) -> Vec<Group> {
         sharing(scene, branch, tag),
         deleting(scene, branch, tag, checked_out),
     ];
+    // A remote copy is read-only: what is left is what only reads.
+    if crate::git::remote_copy::is_copy(&scene.root) {
+        for group in &mut groups {
+            group.retain(|entry| match entry {
+                Entry::Item(item) => item.reads_only(),
+                Entry::Folder { .. } => false,
+            });
+        }
+    }
     groups.retain(|group| !group.is_empty());
     groups
 }
@@ -1736,5 +1750,30 @@ mod tests {
             })
         );
         assert_eq!(tag("v1"), Aim::Tag("v1".into()));
+    }
+
+    #[test]
+    fn a_remote_copy_offers_only_what_reads() {
+        for aim in [
+            branch("main"),
+            remote_branch("origin/main"),
+            tag("v1.0"),
+            Aim::Commit,
+        ] {
+            let mut copy = scene(aim);
+            copy.root = crate::git::remote_copy::root()
+                .join("github.com/owner/repo")
+                .to_string_lossy()
+                .into_owned();
+            let menu = menu_for(&copy);
+            assert!(!menu.is_empty(), "copying the sha is always there");
+            assert!(items(&menu).iter().all(|item| item.reads_only()));
+        }
+        // A checkout still gets the whole menu.
+        assert!(
+            items(&menu_for(&scene(branch("main"))))
+                .iter()
+                .any(|item| !item.reads_only())
+        );
     }
 }
