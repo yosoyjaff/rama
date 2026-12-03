@@ -64,6 +64,9 @@ pub struct Language {
     /// characters; otherwise it is a lifetime or a label (Rust).
     char_literals: bool,
     keywords: &'static [&'static str],
+    /// A line opens with a key before a `:` (YAML), coloured apart from
+    /// the value after it.
+    keyed: bool,
 }
 
 const C_LIKE: &[&str] = &[
@@ -179,6 +182,7 @@ const RUST: Language = Language {
         "yield",
         "macro_rules",
     ],
+    keyed: false,
 };
 
 const C: Language = Language {
@@ -187,6 +191,7 @@ const C: Language = Language {
     quotes: &['"', '\''],
     char_literals: false,
     keywords: C_LIKE,
+    keyed: false,
 };
 
 const JS: Language = Language {
@@ -251,6 +256,7 @@ const JS: Language = Language {
         "keyof",
         "namespace",
     ],
+    keyed: false,
 };
 
 const JVM: Language = Language {
@@ -341,6 +347,7 @@ const JVM: Language = Language {
         "string",
         "bool",
     ],
+    keyed: false,
 };
 
 const GO: Language = Language {
@@ -379,6 +386,7 @@ const GO: Language = Language {
         "nil",
         "iota",
     ],
+    keyed: false,
 };
 
 const PYTHON: Language = Language {
@@ -392,6 +400,7 @@ const PYTHON: Language = Language {
         "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True",
         "try", "while", "with", "yield", "self", "match", "case",
     ],
+    keyed: false,
 };
 
 const RUBY: Language = Language {
@@ -439,6 +448,7 @@ const RUBY: Language = Language {
         "attr_reader",
         "attr_accessor",
     ],
+    keyed: false,
 };
 
 const SHELL: Language = Language {
@@ -451,6 +461,7 @@ const SHELL: Language = Language {
         "in", "function", "return", "local", "export", "readonly", "set", "unset", "echo", "exit",
         "source", "true", "false",
     ],
+    keyed: false,
 };
 
 /// TOML, YAML, INI and friends: comments, strings, numbers.
@@ -460,6 +471,16 @@ const CONFIG: Language = Language {
     quotes: &['"', '\''],
     char_literals: false,
     keywords: &["true", "false", "null", "yes", "no", "on", "off"],
+    keyed: false,
+};
+
+const YAML: Language = Language {
+    line_comments: &["#"],
+    block_comment: None,
+    quotes: &['"', '\''],
+    char_literals: false,
+    keywords: &["true", "false", "null", "yes", "no", "on", "off"],
+    keyed: true,
 };
 
 const JSON: Language = Language {
@@ -468,6 +489,7 @@ const JSON: Language = Language {
     quotes: &['"'],
     char_literals: false,
     keywords: &["true", "false", "null"],
+    keyed: false,
 };
 
 const CSS: Language = Language {
@@ -484,6 +506,7 @@ const CSS: Language = Language {
         "to",
         "supports",
     ],
+    keyed: false,
 };
 
 const MARKUP: Language = Language {
@@ -492,6 +515,7 @@ const MARKUP: Language = Language {
     quotes: &['"', '\''],
     char_literals: false,
     keywords: &[],
+    keyed: false,
 };
 
 const SQL: Language = Language {
@@ -569,6 +593,7 @@ const SQL: Language = Language {
         "FOREIGN",
         "REFERENCES",
     ],
+    keyed: false,
 };
 
 const LUA: Language = Language {
@@ -580,6 +605,7 @@ const LUA: Language = Language {
         "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
         "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
     ],
+    keyed: false,
 };
 
 impl Language {
@@ -604,7 +630,8 @@ impl Language {
             (_, "py" | "pyi") => &PYTHON,
             (_, "rb" | "rake" | "gemspec") => &RUBY,
             (_, "sh" | "bash" | "zsh" | "fish" | "ps1") => &SHELL,
-            (_, "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "properties" | "env") => &CONFIG,
+            (_, "yaml" | "yml") => &YAML,
+            (_, "toml" | "ini" | "cfg" | "conf" | "properties" | "env") => &CONFIG,
             (_, "json" | "jsonc" | "json5") => &JSON,
             (_, "css" | "scss" | "sass" | "less") => &CSS,
             (_, "html" | "htm" | "xml" | "svg" | "xhtml" | "plist") => &MARKUP,
@@ -664,6 +691,12 @@ impl Highlighter {
                     return spans;
                 }
             }
+        }
+        if language.keyed
+            && let Some(key) = leading_key(text)
+        {
+            push(key.clone(), HighlightKind::Type);
+            at = key.end;
         }
         while at < text.len() {
             let rest = &text[at..];
@@ -737,6 +770,27 @@ impl Highlighter {
         }
         spans
     }
+}
+
+/// The key a YAML line opens with: after its indent and any `- ` list
+/// marks, the plain text before a `:` that ends the line or is followed by
+/// a space. `None` for a line that is only a value, or a comment.
+fn leading_key(text: &str) -> Option<Range<usize>> {
+    let mut start = text.len() - text.trim_start().len();
+    while text[start..].starts_with("- ") {
+        start += 2;
+        start += text[start..].len() - text[start..].trim_start().len();
+    }
+    let rest = &text[start..];
+    let colon = rest
+        .match_indices(':')
+        .map(|(at, _)| at)
+        .find(|&at| rest[at + 1..].is_empty() || rest[at + 1..].starts_with(char::is_whitespace))?;
+    let key = &rest[..colon];
+    let plain = !key.is_empty()
+        && !key.starts_with(['#', '"', '\'', '{', '[', '&', '*', '!', '|', '>'])
+        && !key.contains(" #");
+    plain.then_some(start..start + colon)
 }
 
 /// `#` and `;` open a comment only at the start of a word: `a#b` in a URL
@@ -905,5 +959,38 @@ mod tests {
         let light = Theme::light().syntax;
         assert_ne!(dark.plain, light.plain);
         assert_ne!(dark.keyword, light.keyword);
+    }
+
+    #[test]
+    fn yaml_keys_are_coloured_apart_from_their_values() {
+        let mut yaml = Highlighter::new(Language::of("ci.yml").unwrap());
+        let kinds = |spans: Vec<HighlightSpan>| -> Vec<(Range<usize>, HighlightKind)> {
+            spans
+                .into_iter()
+                .map(|span| (span.range, span.kind))
+                .collect()
+        };
+        assert_eq!(
+            kinds(yaml.line("  runs-on: ubuntu-latest")),
+            [(2..9, HighlightKind::Type)]
+        );
+        assert_eq!(
+            kinds(yaml.line("      - uses: actions/checkout@v4")),
+            [(8..12, HighlightKind::Type)]
+        );
+        assert_eq!(
+            kinds(yaml.line("    tags: [\"v*\"] # releases")),
+            [
+                (4..8, HighlightKind::Type),
+                (11..15, HighlightKind::String),
+                (17..27, HighlightKind::Comment),
+            ]
+        );
+        // A URL's colon is not a key's.
+        assert!(kinds(yaml.line("  - https://example.com")).is_empty());
+        assert_eq!(
+            kinds(yaml.line("# just a note"))[0].1,
+            HighlightKind::Comment
+        );
     }
 }

@@ -36,6 +36,7 @@ pub mod forge;
 pub mod history;
 pub mod open;
 pub mod refs;
+pub mod runs;
 pub mod status;
 #[cfg(test)]
 pub(crate) mod test_repo;

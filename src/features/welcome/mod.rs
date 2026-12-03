@@ -872,7 +872,7 @@ impl Render for Welcome {
 
 /// How long ago a checkout was opened, as a recent list says it: minutes,
 /// hours, days, then the date itself.
-fn relative_time(opened_at: i64, now: i64) -> String {
+pub(crate) fn relative_time(opened_at: i64, now: i64) -> String {
     let seconds = (now - opened_at).max(0);
     let minutes = seconds / 60;
     let hours = minutes / 60;

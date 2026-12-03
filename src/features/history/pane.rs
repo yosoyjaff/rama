@@ -28,6 +28,7 @@ use gpui_kit::{
 use super::branch_picker::{BranchPicker, BranchPickerEvent};
 use super::detail::{DetailPanel, PanelEvent};
 use super::nav::{RepoNav, RepoNavEvent};
+use super::run_view::{RunView, RunViewEvent};
 use super::{HistoryEvent, HistoryView, ScopeToggle, SearchField};
 use crate::features::diff::DiffView;
 use crate::features::diff::view::{DiffSource, DiffViewEvent};
@@ -45,7 +46,13 @@ const DETAIL_SPLITTER: &str = "history-detail-splitter";
 
 /// Height of the band above the graph, which holds the branch and the
 /// toolbar's 28px buttons in one row.
-const HEADER_HEIGHT: f32 = 42.0;
+pub(super) const HEADER_HEIGHT: f32 = 42.0;
+
+/// The CI run standing in for the graph.
+struct OpenRun {
+    view: Entity<RunView>,
+    _subscription: Subscription,
+}
 
 /// The patch currently standing in for the graph.
 struct OpenDiff {
@@ -62,6 +69,7 @@ pub struct HistoryPane {
     detail: Entity<DetailPanel>,
     /// The patch standing in for the graph, when one is open.
     diff: Option<OpenDiff>,
+    run: Option<OpenRun>,
     /// The strip above the graph: the branch that is out, and the controls
     /// that change what the graph reads.
     branch_picker: Entity<BranchPicker>,
@@ -184,6 +192,9 @@ impl HistoryPane {
                 RepoNavEvent::ActionFailed(message) => {
                     toast::show(ToastKind::Error, message.to_string(), cx);
                 }
+                RepoNavEvent::OpenRun { github, run } => {
+                    pane.open_run(github.clone(), (**run).clone(), cx);
+                }
                 RepoNavEvent::StashMenu { at, sha } => {
                     let (at, sha) = (*at, sha.clone());
                     pane.graph.update(cx, |graph, cx| {
@@ -233,6 +244,7 @@ impl HistoryPane {
             graph,
             detail,
             diff: None,
+            run: None,
             branch_picker,
             search,
             view_button,
@@ -278,6 +290,7 @@ impl HistoryPane {
         // The patch on screen was read out of the previous one, and the
         // watcher was pointed at it too.
         self.diff = None;
+        self.run = None;
         self.watch_tasks.clear();
         self.watch = None;
         if let Some(repo) = repo.clone() {
@@ -381,6 +394,10 @@ impl HistoryPane {
         if self.diff.as_ref().is_some_and(|open| open.key == key) {
             return;
         }
+        if self.run.take().is_some() {
+            self.nav
+                .update(cx, |nav, cx| nav.set_selected_run(None, cx));
+        }
         let conflict = matches!(source, DiffSource::Conflict { .. });
         let files = nav_files(self.detail.read(cx), conflict);
         let view = cx.new(DiffView::new);
@@ -408,6 +425,44 @@ impl HistoryPane {
             view,
             _subscription: subscription,
         });
+        cx.notify();
+    }
+
+    /// Put a CI run where the graph is, in place of any patch. The same run
+    /// again is a no-op.
+    fn open_run(
+        &mut self,
+        github: crate::git::forge::Hosted,
+        run: crate::git::runs::WorkflowRun,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        self.diff = None;
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|open| open.view.read(cx).run_id() == run.id)
+        {
+            cx.notify();
+            return;
+        }
+        let view = cx.new(|cx| RunView::new(repo, github, run, cx));
+        let subscription = cx.subscribe(&view, |pane: &mut Self, _, event, cx| match event {
+            RunViewEvent::Close => pane.close_run(cx),
+        });
+        self.run = Some(OpenRun {
+            view,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn close_run(&mut self, cx: &mut Context<Self>) {
+        self.run = None;
+        self.nav
+            .update(cx, |nav, cx| nav.set_selected_run(None, cx));
         cx.notify();
     }
 
@@ -678,9 +733,11 @@ impl Render for HistoryPane {
         // opened from are what is being read.
         let open_view = self.diff.as_ref().map(|open| open.view.clone());
         let reading = open_view.is_some();
-        let middle = match open_view {
-            Some(view) => view.into_any_element(),
-            None => div()
+        let run_view = self.run.as_ref().map(|open| open.view.clone());
+        let middle = match (open_view, run_view) {
+            (Some(view), _) => view.into_any_element(),
+            (None, Some(view)) => view.into_any_element(),
+            (None, None) => div()
                 .size_full()
                 .flex()
                 .flex_col()

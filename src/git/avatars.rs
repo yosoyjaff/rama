@@ -422,7 +422,7 @@ fn get(url: &str, authorized: bool) -> Option<Vec<u8>> {
 /// session of the `gh` CLI the user is already logged in to. Without a token
 /// a PRIVATE repository's commit list answers 404, and every author falls
 /// back to the Gravatar identicon instead of their photo.
-fn github_token() -> Option<&'static str> {
+pub(super) fn github_token() -> Option<&'static str> {
     static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     TOKEN
         .get_or_init(|| {
