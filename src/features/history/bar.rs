@@ -191,11 +191,17 @@ impl HistoryView {
     /// The toolbar's buttons, in their groups, for the pane's header band:
     /// `None` until a checkout is shown, as they act on it.
     pub fn render_tools(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.checkout.shown.as_ref()?;
+        let root = self.checkout.shown.as_ref()?;
+        // A remote copy is read-only: bringing it up to date is all there is
+        // to do to it.
+        let groups: &[&[Tool]] = match crate::git::remote_copy::is_copy(root) {
+            true => &[&[Tool::Fetch]],
+            false => &GROUPS,
+        };
         let theme = Theme::of(cx).clone();
         let theme = &theme;
         let mut bar = div().flex_none().flex().items_center().gap(px(8.0));
-        for (at, group) in GROUPS.iter().enumerate() {
+        for (at, group) in groups.iter().enumerate() {
             if at > 0 {
                 bar = bar.child(
                     div()

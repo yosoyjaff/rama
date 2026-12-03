@@ -36,6 +36,7 @@ pub mod forge;
 pub mod history;
 pub mod open;
 pub mod refs;
+pub mod remote_copy;
 pub mod runs;
 pub mod status;
 #[cfg(test)]

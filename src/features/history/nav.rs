@@ -201,7 +201,12 @@ impl RepoNav {
     }
 
     fn run(&mut self, name: String, action: GitAction, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+        // A remote copy is read-only: its rows check nothing out.
+        let Some(repo) = self
+            .repo
+            .clone()
+            .filter(|repo| !crate::git::remote_copy::is_copy(repo))
+        else {
             return;
         };
         if self.busy.is_some() {
@@ -271,6 +276,21 @@ impl RepoNav {
         self.local().len() + self.remote().len()
     }
 
+    /// A remote copy's branches are the remote's: they are not local, and
+    /// nothing else in the copy is.
+    fn copy(&self) -> bool {
+        self.repo
+            .as_deref()
+            .is_some_and(crate::git::remote_copy::is_copy)
+    }
+
+    fn label_of(&self, section: Section) -> &'static str {
+        match (section, self.copy()) {
+            (Section::Local, true) => "Branches",
+            _ => section.label(),
+        }
+    }
+
     fn toggle(&mut self, section: Section, cx: &mut Context<Self>) {
         if !self.collapsed.remove(&section) {
             self.collapsed.insert(section);
@@ -334,7 +354,7 @@ impl RepoNav {
                             .text_size(ui_rems(10.0))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(section.label().to_uppercase())),
+                            .child(SharedString::from(self.label_of(section).to_uppercase())),
                     )
                     .children(count.map(|count| {
                         div()
@@ -604,6 +624,7 @@ impl Render for RepoNav {
         let tags_section = self.render_section(Section::Tags, Some(tags.len()), tags, &theme, cx);
         let stashes_section =
             self.render_section(Section::Stashes, Some(stashes.len()), stashes, &theme, cx);
+        let copy = self.copy();
 
         div()
             .track_focus(&self.focus_handle)
@@ -662,9 +683,9 @@ impl Render for RepoNav {
                     .w_full()
                     .overflow_y_scroll()
                     .child(local_section)
-                    .child(remote_section)
+                    .when(!copy, |sections| sections.child(remote_section))
                     .child(tags_section)
-                    .child(stashes_section),
+                    .when(!copy, |sections| sections.child(stashes_section)),
             )
             .child(self.runs.clone())
     }

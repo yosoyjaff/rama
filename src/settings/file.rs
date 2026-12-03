@@ -27,6 +27,12 @@ pub fn avatars_dir() -> PathBuf {
     config_dir().join("avatars")
 }
 
+/// Where the copies of remote repositories opened without cloning live
+/// (see `crate::git::remote_copy`).
+pub fn remotes_dir() -> PathBuf {
+    config_dir().join("remotes")
+}
+
 /// Where a running Rama leaves the address a second `rama <path>` hands
 /// its path to (see `crate::launch`).
 pub fn instance_path() -> PathBuf {
