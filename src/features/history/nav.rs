@@ -17,6 +17,7 @@ use gpui_kit::{
     Task, Window, div, prelude::*, px,
 };
 
+use super::runs::{RunsPanel, RunsPanelEvent};
 use crate::git::actions::{GitAction, StashEntry};
 use crate::git::{BranchRef, RepoRefs};
 use crate::ui::chrome::EDGE_INSET;
@@ -29,15 +30,15 @@ use crate::ui::{icons, motion};
 /// 11px, narrow enough that it never competes with the graph.
 pub const NAV_WIDTH: f32 = 224.0;
 /// Height of a section header.
-const SECTION_HEIGHT: f32 = 28.0;
+pub(super) const SECTION_HEIGHT: f32 = 28.0;
 /// Height of one row inside a section.
-const ROW_HEIGHT: f32 = 24.0;
+pub(super) const ROW_HEIGHT: f32 = 24.0;
 /// How far a row is indented past its section's chevron.
-const ROW_INDENT: f32 = 28.0;
+pub(super) const ROW_INDENT: f32 = 28.0;
 /// Rows and section headers wash as a rounded plate held this far in from
 /// the panel's sides, not as a band from edge to edge.
-const ROW_INSET: f32 = 6.0;
-const ROW_RADIUS: f32 = 6.0;
+pub(super) const ROW_INSET: f32 = 6.0;
+pub(super) const ROW_RADIUS: f32 = 6.0;
 /// Between two sections: room, not a rule.
 const SECTION_GAP: f32 = 6.0;
 
@@ -94,6 +95,11 @@ pub enum RepoNavEvent {
     ActionFailed(SharedString),
     /// A stash was right-clicked: its menu opens at `at`.
     StashMenu { at: Point<Pixels>, sha: String },
+    /// A CI run was picked: it opens in the graph's place.
+    OpenRun {
+        github: crate::git::forge::Hosted,
+        run: Box<crate::git::runs::WorkflowRun>,
+    },
 }
 
 pub struct RepoNav {
@@ -108,7 +114,10 @@ pub struct RepoNav {
     task: Option<Task<()>>,
     git_task: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// The lower half: the repository's GitHub Actions runs.
+    runs: Entity<RunsPanel>,
     _filter_events: Subscription,
+    _runs_events: Subscription,
 }
 
 impl EventEmitter<RepoNavEvent> for RepoNav {}
@@ -121,6 +130,13 @@ impl RepoNav {
                 this.query = filter.read(cx).text().to_string();
                 cx.notify();
             }
+        });
+        let runs = cx.new(|cx| RunsPanel::new(repo.clone(), cx));
+        let runs_events = cx.subscribe(&runs, |_: &mut Self, _, event, cx| match event {
+            RunsPanelEvent::Open { github, run } => cx.emit(RepoNavEvent::OpenRun {
+                github: github.clone(),
+                run: Box::new(run.clone()),
+            }),
         });
         let mut panel = Self {
             repo,
@@ -135,7 +151,9 @@ impl RepoNav {
             task: None,
             git_task: None,
             focus_handle: cx.focus_handle(),
+            runs,
             _filter_events: filter_events,
+            _runs_events: runs_events,
         };
         panel.reload(cx);
         panel
@@ -146,9 +164,15 @@ impl RepoNav {
         if self.repo == repo {
             return;
         }
-        self.repo = repo;
+        self.repo = repo.clone();
         self.refs = RepoRefs::default();
+        self.runs.update(cx, |runs, cx| runs.open_repo(repo, cx));
         self.reload(cx);
+    }
+
+    /// Light the run shown in the graph's place, or none.
+    pub fn set_selected_run(&mut self, run: Option<u64>, cx: &mut Context<Self>) {
+        self.runs.update(cx, |runs, cx| runs.set_selected(run, cx));
     }
 
     /// Read the refs again. Called on open and after anything that moves one.
@@ -642,6 +666,7 @@ impl Render for RepoNav {
                     .child(tags_section)
                     .child(stashes_section),
             )
+            .child(self.runs.clone())
     }
 }
 

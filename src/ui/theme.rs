@@ -276,6 +276,8 @@ pub struct Theme {
     pub diff_hunk_bg: Hsla,
     /// The tab groups' colours, in [`GroupColor::ALL`] order.
     pub tab_groups: [Hsla; 9],
+    /// Where a CI run stands.
+    pub runs: RunTones,
 
     pub font_sans: SharedString,
     pub font_mono: SharedString,
@@ -325,6 +327,38 @@ impl Syntax {
                 type_name: hex(0x267F99),
                 function: hex(0x795E26),
                 punctuation: hex(0x000000),
+            },
+        }
+    }
+}
+
+/// The colours of a CI run's states: GitHub's own, so a run reads here the
+/// way it reads on GitHub.
+#[derive(Debug, Clone, Copy)]
+pub struct RunTones {
+    pub success: Hsla,
+    pub failure: Hsla,
+    /// Running, and waiting to run.
+    pub running: Hsla,
+    /// Cancelled and skipped.
+    pub neutral: Hsla,
+}
+
+impl RunTones {
+    fn of(appearance: Appearance) -> Self {
+        let tone = |hex: u32| -> Hsla { gpui_kit::rgb(hex).into() };
+        match appearance {
+            Appearance::Dark => Self {
+                success: tone(0x3fb950),
+                failure: tone(0xf85149),
+                running: tone(0xd29922),
+                neutral: tone(0x8b949e),
+            },
+            Appearance::Light => Self {
+                success: tone(0x1a7f37),
+                failure: tone(0xd1242f),
+                running: tone(0x9a6700),
+                neutral: tone(0x59636e),
             },
         }
     }
@@ -407,6 +441,7 @@ impl Theme {
             diff_del: status.danger,
             diff_hunk_bg: status.hunk,
             tab_groups: group_tones(appearance),
+            runs: RunTones::of(appearance),
             font_sans: super::fonts::SANS.into(),
             font_mono: super::fonts::MONO.into(),
         };
