@@ -4,6 +4,26 @@ All notable changes to Rama are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org).
 
+## [0.11.0] - 2026-12-02
+
+### Added
+- View a remote repository without cloning it: Home's View… takes a URL and
+  opens a copy without file contents in Rama's own folder, a fraction of a
+  clone. A file's contents are fetched the first time a diff shows it, and
+  opening it again brings it up to date. It opens read-only: Fetch is the only
+  tool, menus keep what reads, and nothing checks out. Its row in Recent says
+  what it takes on disk, and its ✕ deletes it.
+- Actions, the lower half of the side panel, lists the latest GitHub Actions
+  runs of origin's repository, read-only, and keeps them up to date while
+  something runs.
+- A run opens where the graph is, laid out as on GitHub: its jobs down a
+  sidebar; a summary with the trigger, status and duration, the graph of its
+  jobs joined by their dependencies, matrices folded unless a leg went wrong,
+  and the annotations; each job's steps opening into their logs; and the
+  workflow file.
+- Run, job and step states wear GitHub's badges and colours.
+- YAML keys have a colour of their own in diffs and the workflow file.
+
 ## [0.10.0] - 2026-11-26
 
 ### Added
