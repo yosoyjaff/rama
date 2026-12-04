@@ -14,6 +14,8 @@
 //!   see [`arrange`]. Nothing is drawn under server-side decorations, where
 //!   the window manager already painted a frame.
 
+use std::sync::OnceLock;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::{
@@ -254,11 +256,32 @@ fn linux_group(buttons: Vec<WindowButton>, maximized: bool, cx: &App) -> Option<
     Some(grab_proof(row).flex_none())
 }
 
+/// The font of the caption glyphs: Segoe Fluent Icons ships only with
+/// Windows 11; Windows 10 has Segoe MDL2 Assets, with the same code points.
+/// A missing family falls back to the UI font, which draws them as boxes.
+fn caption_font(cx: &App) -> &'static str {
+    static FONT: OnceLock<&'static str> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let fluent = "Segoe Fluent Icons";
+        if cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|n| n == fluent)
+        {
+            fluent
+        } else {
+            "Segoe MDL2 Assets"
+        }
+    })
+}
+
 /// The Windows buttons: Segoe Fluent glyphs, behaviour left to Windows.
 fn windows_buttons(maximized: bool, cx: &App) -> Option<impl IntoElement> {
     if !cfg!(target_os = "windows") {
         return None;
     }
+    let font = caption_font(cx);
     let fg = cx.theme().foreground;
     let red: Hsla = rgb(SYSTEM_CLOSE_RED).into();
     let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
@@ -276,7 +299,7 @@ fn windows_buttons(maximized: bool, cx: &App) -> Option<impl IntoElement> {
             .flex()
             .items_center()
             .justify_center()
-            .font_family("Segoe Fluent Icons")
+            .font_family(font)
             .text_size(rems(10. / 16.))
             .text_color(fg)
             .hover(move |s| s.bg(hover).text_color(hover_fg))

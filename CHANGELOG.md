@@ -4,6 +4,13 @@ All notable changes to Rama are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+- Windows 10: the minimize, maximize and close buttons show their icons
+  instead of empty boxes. Their font, Segoe Fluent Icons, ships only with
+  Windows 11; Windows 10 now gets Segoe MDL2 Assets.
+
 ## [0.11.1] - 2026-12-04
 
 ### Fixed
