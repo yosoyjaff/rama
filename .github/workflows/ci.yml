@@ -60,3 +60,22 @@ jobs:
 
       - name: test
         run: cargo test --locked
+
+      # rama.exe must run without the Visual C++ Redistributable.
+      - name: no dynamic C runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $dumpbin = & $vswhere -latest -find 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe' | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents target/debug/rama.exe
+          $deps
+          if ($deps -match '(?i)vcruntime|msvcp|api-ms-win-crt') { Write-Error 'rama.exe links the C runtime dynamically'; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: rama-windows-debug
+          path: target/debug/rama.exe
+          retention-days: 7
