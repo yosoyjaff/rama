@@ -457,10 +457,14 @@ mod tests {
                 .photos
                 .names
                 .insert("me@example.org".into(), "Ana Ruiz".into());
-            history
-                .photos
-                .logins
-                .insert("me@example.org".into(), "anaruiz".into());
+            history.photos.accounts.insert(
+                "me@example.org".into(),
+                crate::git::avatars::Account {
+                    login: "anaruiz".into(),
+                    location: Some("Lima".into()),
+                    ..Default::default()
+                },
+            );
             assert_eq!(history.author_name(&tip).as_ref(), "Ana Ruiz");
 
             history.open_profile(
@@ -470,7 +474,9 @@ mod tests {
             );
             let (_, profile) = history.popups.profile.shown().expect("card open");
             assert_eq!(profile.name.as_ref(), "Ana Ruiz");
-            assert_eq!(profile.login.as_deref(), Some("anaruiz"));
+            let account = profile.account.as_ref().expect("account");
+            assert_eq!(account.login, "anaruiz");
+            assert_eq!(account.location.as_deref(), Some("Lima"));
             assert_eq!(profile.email.as_ref(), "Me@Example.org");
         });
     }

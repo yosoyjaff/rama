@@ -65,8 +65,8 @@ pub struct Resolved {
     /// The name on each author's GitHub profile, or their login when the
     /// profile has none. Only authors GitHub placed are here.
     pub names: HashMap<String, String>,
-    /// The login of each author GitHub placed.
-    pub logins: HashMap<String, String>,
+    /// The account of each author GitHub placed, with what its profile says.
+    pub accounts: HashMap<String, Account>,
 }
 
 impl Resolved {
@@ -78,7 +78,7 @@ impl Resolved {
             .clone()
             .unwrap_or_else(|| account.login.clone());
         self.names.insert(email.to_string(), name);
-        self.logins.insert(email.to_string(), account.login.clone());
+        self.accounts.insert(email.to_string(), account.clone());
         if let Some(path) = cache(&github_photo_url(&account.login), cache_dir) {
             self.photos.insert(email.to_string(), path);
         }
@@ -143,26 +143,29 @@ pub fn resolve(repo_path: &Path, authors: &[AuthorRef], cache_dir: &Path) -> Res
         github_repo_logins(&owner, &repo, &pending, &mut logins);
     }
     // By login: one person behind several addresses is asked about once.
-    let mut profiles: HashMap<String, Option<Option<String>>> = HashMap::new();
+    let mut profiles: HashMap<String, Option<Account>> = HashMap::new();
     for (email, login) in logins {
         let Some(login) = login else {
             index.put(&email, None, now);
             continue;
         };
-        let name = profiles
+        let answered = profiles
             .entry(login.clone())
-            .or_insert_with(|| profile_name(&login))
+            .or_insert_with(|| profile(&login))
             .clone();
-        let account = Account {
-            login,
-            name: name.clone().flatten(),
-        };
-        resolved.place(&email, &account, cache_dir);
         // A profile that did not answer is asked again next time; the photo
         // and the login still show now.
-        if name.is_some() {
-            index.put(&email, Some(account), now);
-        }
+        let account = match answered {
+            Some(account) => {
+                index.put(&email, Some(account.clone()), now);
+                account
+            }
+            None => Account {
+                login,
+                ..Account::default()
+            },
+        };
+        resolved.place(&email, &account, cache_dir);
     }
     index.save(cache_dir);
 
@@ -185,12 +188,22 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-/// A GitHub account an address belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Account {
-    login: String,
-    /// The profile's name; `None` when its owner left it blank.
-    name: Option<String>,
+/// A GitHub account an address belongs to, and what its public profile
+/// says. A field its owner left blank is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    pub login: String,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub public_repos: Option<u64>,
+    #[serde(default)]
+    pub followers: Option<u64>,
 }
 
 /// What the index knows about one address.
@@ -365,16 +378,10 @@ fn github_repo_logins(
     }
 }
 
-/// The name on `login`'s profile: `Some(None)` when it is blank, `None` when
-/// GitHub did not answer.
-fn profile_name(login: &str) -> Option<Option<String>> {
+/// `login`'s public profile, or `None` when GitHub did not answer.
+fn profile(login: &str) -> Option<Account> {
     let profile = get_json::<GitHubProfile>(&format!("https://api.github.com/users/{login}"))?;
-    Some(
-        profile
-            .name
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty()),
-    )
+    Some(profile.into_account(login))
 }
 
 /// A GitHub API GET, parsed. `None` for any failure — the callers treat that
@@ -563,6 +570,30 @@ struct GitHubUser {
 #[derive(serde::Deserialize)]
 struct GitHubProfile {
     name: Option<String>,
+    bio: Option<String>,
+    company: Option<String>,
+    location: Option<String>,
+    public_repos: Option<u64>,
+    followers: Option<u64>,
+}
+
+impl GitHubProfile {
+    /// The profile as an [`Account`], blank fields as `None`.
+    fn into_account(self, login: &str) -> Account {
+        let filled = |text: Option<String>| {
+            text.map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        Account {
+            login: login.to_string(),
+            name: filled(self.name),
+            bio: filled(self.bio),
+            company: filled(self.company),
+            location: filled(self.location),
+            public_repos: self.public_repos,
+            followers: self.followers,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -716,6 +747,8 @@ mod tests {
         let account = Account {
             login: "octocat".into(),
             name: Some("The Octocat".into()),
+            followers: Some(3),
+            ..Account::default()
         };
         let mut index = AccountIndex::default();
         index.put("with@x.com", Some(account.clone()), 1_000);
@@ -731,16 +764,35 @@ mod tests {
     }
 
     #[test]
+    fn a_profiles_blank_fields_are_none() {
+        let profile = GitHubProfile {
+            name: Some("  ".into()),
+            bio: Some(" Builds things \n".into()),
+            company: None,
+            location: Some("Lima".into()),
+            public_repos: Some(12),
+            followers: None,
+        };
+        let account = profile.into_account("octocat");
+        assert_eq!(account.login, "octocat");
+        assert_eq!(account.name, None);
+        assert_eq!(account.bio.as_deref(), Some("Builds things"));
+        assert_eq!(account.location.as_deref(), Some("Lima"));
+        assert_eq!(account.public_repos, Some(12));
+    }
+
+    #[test]
     fn a_placed_account_gives_its_name_or_its_login() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let mut resolved = Resolved::default();
         let named = Account {
             login: "octocat".into(),
             name: Some("The Octocat".into()),
+            ..Account::default()
         };
         let blank = Account {
             login: "hubot".into(),
-            name: None,
+            ..Account::default()
         };
         // Photos are cached first, so nothing reaches the network.
         for login in ["octocat", "hubot"] {
@@ -751,7 +803,7 @@ mod tests {
         resolved.place("b@x.com", &blank, dir.path());
         assert_eq!(resolved.names["a@x.com"], "The Octocat");
         assert_eq!(resolved.names["b@x.com"], "hubot");
-        assert_eq!(resolved.logins["b@x.com"], "hubot");
+        assert_eq!(resolved.accounts["b@x.com"].login, "hubot");
         assert!(resolved.photos.contains_key("a@x.com"));
     }
 

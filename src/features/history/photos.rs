@@ -23,8 +23,8 @@ pub(super) struct Photos {
     pub authors: HashMap<String, Arc<Image>>,
     /// By lowercase email: the name on the author's GitHub profile.
     pub names: HashMap<String, SharedString>,
-    /// By lowercase email: the author's GitHub login.
-    pub logins: HashMap<String, SharedString>,
+    /// By lowercase email: the author's GitHub account and profile.
+    pub accounts: HashMap<String, avatars::Account>,
     pub authors_task: Option<Task<()>>,
     /// By remote name.
     pub remotes: HashMap<String, Arc<Image>>,
@@ -88,9 +88,7 @@ impl HistoryView {
                 for (email, name) in found.names {
                     history.photos.names.insert(email, name.into());
                 }
-                for (email, login) in found.logins {
-                    history.photos.logins.insert(email, login.into());
-                }
+                history.photos.accounts.extend(found.accounts);
                 // A search for the name now shown has more to find.
                 history
                     .search
