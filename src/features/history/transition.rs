@@ -208,7 +208,7 @@ impl HistoryView {
         };
         self.scope_task = None;
         self.swap_rows(done.final_commits, done.final_collapsed_counts);
-        self.search.rematch(&self.shown_rows);
+        self.search.rematch(&self.shown_rows, &self.photos.names);
         cx.notify();
     }
 
@@ -222,14 +222,14 @@ impl HistoryView {
         let unchanged = after.iter().map(|c| &c.sha).eq(before.iter());
         if unchanged || !animate || motion::reduced_motion(cx) {
             self.swap_rows(after, hidden);
-            self.search.rematch(&self.shown_rows);
+            self.search.rematch(&self.shown_rows, &self.photos.names);
             cx.notify();
             return;
         }
 
         let (during, rows) = history_transition_rows(&self.shown_rows, &after);
         self.swap_rows(during, hidden.clone());
-        self.search.rematch(&self.shown_rows);
+        self.search.rematch(&self.shown_rows, &self.photos.names);
         let epoch = self.scope_epoch;
         self.scope_change = Some(ScopeChange {
             rows,

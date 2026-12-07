@@ -403,7 +403,7 @@ impl HistoryView {
         self.shown_rows = rows;
         self.folds.hidden = hidden;
         self.relayout_graph();
-        self.search.rematch(&self.shown_rows);
+        self.search.rematch(&self.shown_rows, &self.photos.names);
     }
 
     /// Derive the rows and give the list a fresh start on them.
@@ -582,6 +582,9 @@ impl HistoryView {
             return;
         }
         self.selected = Some(commit.sha.clone());
+        // The panel names the author as the graph does.
+        let mut commit = commit;
+        commit.author.name = self.author_name(&commit).to_string();
         cx.emit(HistoryEvent::SelectCommit(Box::new(commit)));
         cx.notify();
     }

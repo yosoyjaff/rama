@@ -11,8 +11,7 @@ use gpui_kit::{
 };
 
 use super::cells::{
-    format_date, history_author_initial, history_author_name, history_author_tint, lane_color,
-    wip_status_counts,
+    format_date, history_author_initial, history_author_tint, lane_color, wip_status_counts,
 };
 use super::columns::ColumnLayout;
 use super::search::history_search_ranges;
@@ -60,10 +59,10 @@ fn author_cell(
     width: f32,
     display: Authors,
     commit: &Commit,
+    name: SharedString,
     opacity: f32,
     theme: &Theme,
 ) -> AnyElement {
-    let name = history_author_name(&commit.author.name);
     let cell = column_cell(width, ColumnId::Author.limits().0, opacity);
     if display == Authors::Name {
         return cell
@@ -482,6 +481,7 @@ impl HistoryView {
             self.render_refs_cell(&sha, badges, node_x, color, theme, cx)
         });
         let layout = ColumnLayout::of(cx);
+        let author = self.author_name(&commit);
         let columns: Vec<AnyElement> = layout
             .visible()
             .into_iter()
@@ -489,7 +489,8 @@ impl HistoryView {
                 let width = layout.width(column);
                 match column {
                     ColumnId::Author => {
-                        author_cell(&sha, width, layout.authors, &commit, strength, theme)
+                        let name = author.clone();
+                        author_cell(&sha, width, layout.authors, &commit, name, strength, theme)
                     }
                     ColumnId::Date => date_cell(width, &commit.author.when, strength, theme),
                     ColumnId::Sha => self.sha_cell(&sha, width, strength, theme, cx),
