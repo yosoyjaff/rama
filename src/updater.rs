@@ -120,7 +120,7 @@ fn announce(phase: UpdatePhase, cx: &mut App) {
                         .label("Update")
                         .on_click(cx.listener(|note, _, window, cx| {
                             note.dismiss(window, cx);
-                            cx.dispatch_action(&InstallUpdate);
+                            window.dispatch_action(Box::new(InstallUpdate), cx);
                         }))
                 })
             } else if let Some(notes) = notes {
@@ -160,7 +160,7 @@ fn announce(phase: UpdatePhase, cx: &mut App) {
                     .label("Restart")
                     .on_click(cx.listener(|note, _, window, cx| {
                         note.dismiss(window, cx);
-                        cx.dispatch_action(&RestartToUpdate);
+                        window.dispatch_action(Box::new(RestartToUpdate), cx);
                     }))
             }),
         UpdatePhase::UpToDate if asked => Notification::new()

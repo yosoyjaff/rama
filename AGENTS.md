@@ -72,5 +72,9 @@ and `gpui-component-0.6.*/`.
   included (only `KeyBinding::load` resolves it). Bind `cmd-`/`ctrl-` behind
   `cfg(target_os)`, and run the app after touching shortcuts.
 - An empty flex child still takes the row's `gap`: don't emit empty slots.
+- Inside a click or any window handler, dispatch with
+  `window.dispatch_action`, never `cx.dispatch_action`: the latter goes
+  through the active window, which is the one already being updated, and
+  the action is silently dropped.
 - The repo watcher must ignore `EventKind::Access`, or every git read triggers
   another reload (`src/git/watch.rs`).
