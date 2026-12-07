@@ -3,8 +3,9 @@
 //! the address the commit was signed with, and a button to their profile on
 //! GitHub.
 //!
-//! Everything on it is already known from the photo lookup: opening it asks
-//! nothing of the network.
+//! The profile comes from the photo lookup. What the account has been doing
+//! — the repository count and a year of contributions — is asked for the
+//! first time its card opens, and fills in when it lands.
 
 use std::sync::Arc;
 
@@ -20,11 +21,16 @@ use super::cells::{history_author_initial, history_author_tint};
 use super::photos::email_key;
 use crate::git::Commit;
 use crate::git::avatars::Account;
+use crate::git::github_activity::{self, Activity, Level};
 use crate::ui::popover;
 use crate::ui::theme::Theme;
 
-/// The card's width.
-const CARD_WIDTH: f32 = 264.0;
+/// The card's width: a year of contribution weeks, and an address as long
+/// as a GitHub one, fit across it.
+const CARD_WIDTH: f32 = 320.0;
+/// A day's square in the contribution calendar, and the gap between days.
+const DAY_SIZE: f32 = 4.0;
+const DAY_GAP: f32 = 1.0;
 /// The photo's diameter on the card.
 const PHOTO_SIZE: f32 = 44.0;
 /// The size of the card's secondary lines.
@@ -55,10 +61,38 @@ impl HistoryView {
             account: self.photos.accounts.get(&key).cloned(),
             photo: self.photos.authors.get(&key).cloned(),
         };
+        let login = profile
+            .account
+            .as_ref()
+            .map(|account| account.login.clone());
         self.close_column_menu(cx);
         self.close_author_menu(cx);
         self.popups.profile.open((at, profile));
+        if let Some(login) = login {
+            self.want_activity(login, cx);
+        }
         cx.notify();
+    }
+
+    /// Ask GitHub what `login` has been doing, unless it is already known.
+    fn want_activity(&mut self, login: String, cx: &mut Context<Self>) {
+        if self.photos.activity.contains_key(&login) {
+            return;
+        }
+        let job = cx.background_executor().spawn({
+            let login = login.clone();
+            async move { github_activity::activity(&login) }
+        });
+        self.photos.activity_task = Some(cx.spawn(async move |this, cx| {
+            let Some(activity) = job.await else {
+                return;
+            };
+            this.update(cx, |history, cx| {
+                history.photos.activity.insert(login, activity);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub(super) fn close_profile(&mut self, cx: &mut Context<Self>) {
@@ -68,18 +102,23 @@ impl HistoryView {
     }
 }
 
-/// "12 repositories · 3 followers", from what the profile gives.
-fn counts(account: &Account) -> Option<String> {
-    let plural = |count: u64, one: &str, many: &str| {
-        format!("{count} {}", if count == 1 { one } else { many })
-    };
+fn plural(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// "12 repositories · 3 followers". The activity's repository count, which
+/// counts private ones, is only there for the signed-in account; anyone
+/// else's is the public profile's.
+fn counts(account: &Account, activity: Option<&Activity>) -> Option<String> {
+    let repositories = activity
+        .and_then(|activity| activity.own_repositories)
+        .or(account.public_repos);
+    let followers = activity
+        .map(|activity| activity.followers)
+        .or(account.followers);
     let parts: Vec<String> = [
-        account
-            .public_repos
-            .map(|count| plural(count, "repository", "repositories")),
-        account
-            .followers
-            .map(|count| plural(count, "follower", "followers")),
+        repositories.map(|count| plural(count, "repository", "repositories")),
+        followers.map(|count| plural(count, "follower", "followers")),
     ]
     .into_iter()
     .flatten()
@@ -96,9 +135,53 @@ fn affiliation(account: &Account) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// A day's colour by how busy it was: the accent, stronger by quartile.
+fn day_color(level: Level, theme: &Theme) -> gpui_kit::Hsla {
+    match level {
+        Level::None => crate::ui::theme::ink(0.08),
+        Level::FirstQuartile => theme.accent.opacity(0.35),
+        Level::SecondQuartile => theme.accent.opacity(0.55),
+        Level::ThirdQuartile => theme.accent.opacity(0.78),
+        Level::FourthQuartile => theme.accent,
+    }
+}
+
+/// The year's contributions: a total, and a square per day, a week to a
+/// column.
+fn calendar(activity: &Activity, theme: &Theme) -> AnyElement {
+    let weeks = activity.weeks.iter().map(|week| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(DAY_GAP))
+            .children(week.iter().map(|&level| {
+                div()
+                    .size(px(DAY_SIZE))
+                    .rounded(px(1.0))
+                    .bg(day_color(level, theme))
+            }))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(DETAIL_TEXT))
+                .text_color(theme.text_muted)
+                .child(SharedString::from(format!(
+                    "{} in the last year",
+                    plural(activity.contributions, "contribution", "contributions")
+                ))),
+        )
+        .child(div().flex().gap(px(DAY_GAP)).children(weeks))
+        .into_any_element()
+}
+
 /// The card itself.
 pub(super) fn render_profile_card(
     profile: &Profile,
+    activity: Option<&Activity>,
     theme: &Theme,
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
@@ -173,7 +256,12 @@ pub(super) fn render_profile_card(
                 .and_then(affiliation)
                 .map(|text| detail(text).truncate()),
         )
-        .children(account.and_then(counts).map(detail))
+        .children(
+            account
+                .and_then(|account| counts(account, activity))
+                .map(detail),
+        )
+        .children(activity.map(|activity| calendar(activity, theme)))
         .when(!profile.email.is_empty(), |card| card.child(email))
         .children(account.map(|account| {
             let url = format!("https://github.com/{}", account.login);
@@ -199,13 +287,33 @@ mod tests {
             login: "octocat".into(),
             ..Account::default()
         };
-        assert_eq!(counts(&account), None);
+        assert_eq!(counts(&account, None), None);
         assert_eq!(affiliation(&account), None);
         account.public_repos = Some(1);
         account.followers = Some(3);
         account.location = Some("Lima".into());
         assert_eq!(
-            counts(&account).as_deref(),
+            counts(&account, None).as_deref(),
+            Some("1 repository · 3 followers")
+        );
+        // The signed-in account's own count, private ones included, wins.
+        let mine = Activity {
+            own_repositories: Some(69),
+            followers: 3,
+            contributions: 0,
+            weeks: Vec::new(),
+        };
+        assert_eq!(
+            counts(&account, Some(&mine)).as_deref(),
+            Some("69 repositories · 3 followers")
+        );
+        // Someone else's stays at their public profile's.
+        let theirs = Activity {
+            own_repositories: None,
+            ..mine
+        };
+        assert_eq!(
+            counts(&account, Some(&theirs)).as_deref(),
             Some("1 repository · 3 followers")
         );
         assert_eq!(affiliation(&account).as_deref(), Some("Lima"));

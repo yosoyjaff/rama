@@ -33,6 +33,7 @@ pub mod conflicts;
 pub mod create;
 pub mod diff;
 pub mod forge;
+pub mod github_activity;
 pub mod history;
 pub mod open;
 pub mod refs;

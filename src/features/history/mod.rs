@@ -271,7 +271,11 @@ impl HistoryView {
             ));
         }
         if let Some((position, profile)) = self.popups.profile.shown() {
-            let card = profile::render_profile_card(profile, theme, cx);
+            let activity = profile
+                .account
+                .as_ref()
+                .and_then(|account| self.photos.activity.get(&account.login));
+            let card = profile::render_profile_card(profile, activity, theme, cx);
             layers.push(popover::menu_at(
                 "history-profile-card",
                 *position,

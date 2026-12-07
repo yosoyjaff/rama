@@ -15,6 +15,7 @@ use gpui_kit::{Context, Image, SharedString, Task};
 
 use super::HistoryView;
 use super::cells::{history_author_name, sniff_image_format};
+use crate::git::github_activity::Activity;
 use crate::git::{Commit, GitRemote, avatars};
 
 #[derive(Default)]
@@ -25,6 +26,10 @@ pub(super) struct Photos {
     pub names: HashMap<String, SharedString>,
     /// By lowercase email: the author's GitHub account and profile.
     pub accounts: HashMap<String, avatars::Account>,
+    /// By login: what an account has been doing, asked for when its card
+    /// first opens.
+    pub activity: HashMap<String, Activity>,
+    pub activity_task: Option<Task<()>>,
     pub authors_task: Option<Task<()>>,
     /// By remote name.
     pub remotes: HashMap<String, Arc<Image>>,
