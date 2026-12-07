@@ -442,7 +442,18 @@ impl RenderOnce for AppTitleBar {
                     .when(self.content_grows, |slot| slot.flex_1())
                     .when(has_left, |slot| slot.ml(BUTTON_GAP))
             }))
-            .child(div().flex_1().min_w(GRAB_ROOM).h_full())
+            // The free width to drag the window by. While the content grows it
+            // keeps only its minimum: growing too, it would take half the
+            // free width and squeeze the tabs.
+            .child(
+                div()
+                    .min_w(GRAB_ROOM)
+                    .h_full()
+                    .map(|room| match self.content_grows {
+                        true => room.flex_none(),
+                        false => room.flex_1(),
+                    }),
+            )
             .when(trailing_buttons && !self.no_rule, |bar| {
                 bar.child(
                     div()
