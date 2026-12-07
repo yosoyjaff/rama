@@ -1031,7 +1031,7 @@ fn command_control(status: CommandStatus, theme: &Theme) -> AnyElement {
         Button::new("settings-install-command")
             .small()
             .label(label)
-            .on_click(|_, _, cx| cx.dispatch_action(&InstallCommandLine))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(InstallCommandLine), cx))
     };
     match status {
         CommandStatus::Ready => {
