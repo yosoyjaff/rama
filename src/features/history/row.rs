@@ -53,23 +53,37 @@ fn column_cell(width: f32, min: f32, opacity: f32) -> gpui_kit::Div {
 }
 
 /// The author: a chip with their initials in their colour and their name,
-/// or just the name.
+/// or just the name. A click on it opens the author's card.
 fn author_cell(
-    sha: &str,
     width: f32,
     display: Authors,
     commit: &Commit,
     name: SharedString,
     opacity: f32,
     theme: &Theme,
+    cx: &mut Context<HistoryView>,
 ) -> AnyElement {
+    let open = {
+        let commit = commit.clone();
+        cx.listener(move |history, event: &MouseDownEvent, _, cx| {
+            // The row under it would take the press as a selection.
+            cx.stop_propagation();
+            history.open_profile(&commit, event.position, cx);
+        })
+    };
     let cell = column_cell(width, ColumnId::Author.limits().0, opacity);
     if display == Authors::Name {
         return cell
             .pr(px(8.0))
-            .truncate()
-            .text_color(theme.text_muted)
-            .child(name)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .text_color(theme.text_muted)
+                    .on_mouse_down(MouseButton::Left, open)
+                    .child(name),
+            )
             .into_any_element();
     }
     let badge = div()
@@ -93,7 +107,7 @@ fn author_cell(
         .text_color(theme.text.opacity(0.85))
         .child(name.clone());
     let chip = div()
-        .id(SharedString::from(format!("history-author-{sha}")))
+        .id(SharedString::from(format!("history-author-{}", commit.sha)))
         .flex_none()
         .h(px(18.0))
         .min_w_0()
@@ -106,6 +120,8 @@ fn author_cell(
         .overflow_hidden()
         .rounded(px(6.0))
         .bg(theme::wash(0.06))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, open)
         .child(badge)
         .child(label)
         .tooltip(tip(name))
@@ -490,7 +506,7 @@ impl HistoryView {
                 match column {
                     ColumnId::Author => {
                         let name = author.clone();
-                        author_cell(&sha, width, layout.authors, &commit, name, strength, theme)
+                        author_cell(width, layout.authors, &commit, name, strength, theme, cx)
                     }
                     ColumnId::Date => date_cell(width, &commit.author.when, strength, theme),
                     ColumnId::Sha => self.sha_cell(&sha, width, strength, theme, cx),

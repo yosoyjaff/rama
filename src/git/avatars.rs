@@ -65,6 +65,8 @@ pub struct Resolved {
     /// The name on each author's GitHub profile, or their login when the
     /// profile has none. Only authors GitHub placed are here.
     pub names: HashMap<String, String>,
+    /// The login of each author GitHub placed.
+    pub logins: HashMap<String, String>,
 }
 
 impl Resolved {
@@ -76,6 +78,7 @@ impl Resolved {
             .clone()
             .unwrap_or_else(|| account.login.clone());
         self.names.insert(email.to_string(), name);
+        self.logins.insert(email.to_string(), account.login.clone());
         if let Some(path) = cache(&github_photo_url(&account.login), cache_dir) {
             self.photos.insert(email.to_string(), path);
         }
@@ -748,6 +751,7 @@ mod tests {
         resolved.place("b@x.com", &blank, dir.path());
         assert_eq!(resolved.names["a@x.com"], "The Octocat");
         assert_eq!(resolved.names["b@x.com"], "hubot");
+        assert_eq!(resolved.logins["b@x.com"], "hubot");
         assert!(resolved.photos.contains_key("a@x.com"));
     }
 
