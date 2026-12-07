@@ -117,7 +117,7 @@ pub fn blame(root: &Path, path: &str) -> Result<BlameResult> {
 
 /// The commits that touched one path, newest first — the file's history.
 pub fn file_history(root: &Path, path: &str, limit: usize) -> Result<Vec<Commit>> {
-    let format = "%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b%x1e";
+    let format = "%H%x1f%P%x1f%aN%x1f%aE%x1f%aI%x1f%cN%x1f%cE%x1f%cI%x1f%s%x1f%b%x1e";
     let out = git(
         root,
         &[
@@ -213,5 +213,22 @@ mod tests {
         assert_eq!(history[0].sha, repo.git(&["rev-parse", "HEAD"]));
         // "a first" is the repository's root commit: no parents.
         assert!(history[1].parents.is_empty());
+    }
+
+    /// The file's history and the blame name authors as the `.mailmap` does.
+    #[test]
+    fn the_file_history_and_blame_go_through_the_mailmap() {
+        let repo = TestRepo::new();
+        commit(&repo, "a.txt", "a\n", "a first");
+        repo.write(
+            ".mailmap",
+            "Grace <grace@example.org> Ada <test@example.com>\n",
+        );
+
+        let history = file_history(repo.path(), "a.txt", 10).expect("history");
+        assert_eq!(history[0].author.name, "Grace");
+        assert_eq!(history[0].author.email, "grace@example.org");
+        let result = blame(repo.path(), "a.txt").expect("blame");
+        assert_eq!(result.commits[0].author, "Grace");
     }
 }

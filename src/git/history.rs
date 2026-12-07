@@ -19,7 +19,7 @@ const BODY_LIMIT: usize = 2_048;
 
 /// The fields `git log` writes per commit, each followed by a NUL, which no
 /// commit message can contain.
-const LOG_FIELDS: [&str; 7] = ["%H", "%P", "%s", "%an", "%ae", "%aI", "%b"];
+const LOG_FIELDS: [&str; 7] = ["%H", "%P", "%s", "%aN", "%aE", "%aI", "%b"];
 /// Per ref: its name, what it points at and that object's type, the commit a
 /// tag peels to and its type, and the target of a symbolic ref.
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00";
@@ -294,7 +294,7 @@ pub fn stash_commits(repo: &Path) -> Vec<Commit> {
         &[
             "stash",
             "list",
-            "--format=%H%x1f%P%x1f%gs%x1f%s%x1f%an%x1f%ae%x1f%aI%x1e",
+            "--format=%H%x1f%P%x1f%gs%x1f%s%x1f%aN%x1f%aE%x1f%aI%x1e",
         ],
     ) else {
         return Vec::new();
@@ -488,5 +488,26 @@ mod tests {
         assert_eq!(stashes[0].parents, [base]);
         assert_eq!(stashes[0].subject, "keep this");
         assert!(stashes[0].is_stash);
+    }
+
+    /// A `.mailmap` folds an author's several identities into one, so the
+    /// graph shows one name and asks for one photo.
+    #[test]
+    fn authors_go_through_the_mailmap() {
+        let repo = TestRepo::new();
+        repo.write("log.txt", "one\n");
+        repo.git(&["add", "log.txt"]);
+        repo.git_env(
+            &["commit", "-q", "-m", "from the laptop"],
+            &[
+                ("GIT_AUTHOR_NAME", "laptop"),
+                ("GIT_AUTHOR_EMAIL", "me@laptop.local"),
+            ],
+        );
+        repo.write(".mailmap", "Ana <ana@example.org> <me@laptop.local>\n");
+
+        let page = history(repo.path(), 0, 10).expect("history");
+        assert_eq!(page.commits[0].author.name, "Ana");
+        assert_eq!(page.commits[0].author.email, "ana@example.org");
     }
 }
