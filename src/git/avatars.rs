@@ -227,7 +227,15 @@ struct IndexEntry {
     account: Option<Account>,
     /// Unix seconds of the answer.
     at: u64,
+    /// Which [`ENTRY_VERSION`] wrote it. An account from an older one lacks
+    /// fields the card shows, and is asked about again.
+    #[serde(default)]
+    version: u32,
 }
+
+/// The version of what an index entry records. Raise it when [`Account`]
+/// gains a field, so entries written without it are asked about again.
+const ENTRY_VERSION: u32 = 1;
 
 impl AccountIndex {
     fn path(cache_dir: &Path) -> PathBuf {
@@ -245,20 +253,25 @@ impl AccountIndex {
         match self.authors.get(email) {
             Some(IndexEntry {
                 account: Some(account),
+                version,
                 ..
-            }) => Known::Account(account.clone()),
-            Some(IndexEntry { account: None, at })
-                if now.saturating_sub(*at) < NO_ACCOUNT_TTL_SECS =>
-            {
-                Known::NoAccount
-            }
+            }) if *version >= ENTRY_VERSION => Known::Account(account.clone()),
+            Some(IndexEntry {
+                account: None, at, ..
+            }) if now.saturating_sub(*at) < NO_ACCOUNT_TTL_SECS => Known::NoAccount,
             _ => Known::Unknown,
         }
     }
 
     fn put(&mut self, email: &str, account: Option<Account>, now: u64) {
-        self.authors
-            .insert(email.to_string(), IndexEntry { account, at: now });
+        self.authors.insert(
+            email.to_string(),
+            IndexEntry {
+                account,
+                at: now,
+                version: ENTRY_VERSION,
+            },
+        );
     }
 
     /// Write beside the target and rename, like the images: a half-written
@@ -761,6 +774,15 @@ mod tests {
         assert_eq!(index.lookup("without@x.com", 1_001), Known::NoAccount);
         assert_eq!(index.lookup("without@x.com", later), Known::Unknown);
         assert_eq!(index.lookup("never@x.com", 1_001), Known::Unknown);
+    }
+
+    /// An account written before the profile's fields were kept is asked
+    /// about again, or its card would stay without them for good.
+    #[test]
+    fn an_account_from_an_older_index_is_asked_again() {
+        let old = r#"{"authors":{"a@x.com":{"account":{"login":"octocat","name":"The Octocat"},"at":1000}}}"#;
+        let index: AccountIndex = serde_json::from_str(old).expect("parses");
+        assert_eq!(index.lookup("a@x.com", 1_001), Known::Unknown);
     }
 
     #[test]

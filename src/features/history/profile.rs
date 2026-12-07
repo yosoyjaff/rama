@@ -1,12 +1,15 @@
 //! The card a click on an author opens: their photo, the name the history
 //! shows for them, their GitHub login and what their public profile says,
-//! and the address the commit was signed with.
+//! the address the commit was signed with, and a button to their profile on
+//! GitHub.
 //!
 //! Everything on it is already known from the photo lookup: opening it asks
-//! nothing of the network, and nothing on it leaves the application.
+//! nothing of the network.
 
 use std::sync::Arc;
 
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Image, ObjectFit, Pixels, Point, SharedString, div, img,
     prelude::*, px,
@@ -172,6 +175,17 @@ pub(super) fn render_profile_card(
         )
         .children(account.and_then(counts).map(detail))
         .when(!profile.email.is_empty(), |card| card.child(email))
+        .children(account.map(|account| {
+            let url = format!("https://github.com/{}", account.login);
+            Button::new("history-profile-github")
+                .small()
+                .outline()
+                .label("View on GitHub")
+                .on_click(cx.listener(move |history, _, _, cx| {
+                    cx.open_url(&url);
+                    history.close_profile(cx);
+                }))
+        }))
         .into_any_element()
 }
 
