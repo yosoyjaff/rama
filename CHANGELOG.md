@@ -6,7 +6,22 @@ All notable changes to Rama are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
+### Added
+- Authors show as their GitHub profile names them, in the graph, the commit
+  panel and the search, whatever name each machine signed with; their photo
+  is their GitHub account's.
+- A click on an author opens their card: photo, name and @login, bio,
+  company and location, repositories and followers, a year of
+  contributions, the address the commit was signed with, and View on
+  GitHub. Your own repository count includes your private repositories.
+
 ### Fixed
+- The update toast's Update and Restart buttons do what they say; they did
+  nothing. So does Settings' button that installs the terminal command on
+  macOS.
+- Dragging a tab no longer squeezes the other tabs.
 - Windows 10: the minimize, maximize and close buttons show their icons
   instead of empty boxes. Their font, Segoe Fluent Icons, ships only with
   Windows 11; Windows 10 now gets Segoe MDL2 Assets.
