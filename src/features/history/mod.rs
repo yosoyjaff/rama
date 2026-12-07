@@ -59,6 +59,7 @@ pub mod nav;
 mod node;
 pub mod pane;
 mod photos;
+mod profile;
 mod rail;
 mod row;
 mod run_badge;
@@ -138,6 +139,7 @@ pub struct HistoryView {
 struct Popups {
     columns: Layer<Point<Pixels>>,
     author: Layer<Point<Pixels>>,
+    profile: Layer<(Point<Pixels>, profile::Profile)>,
     pull: Layer<Point<Pixels>>,
     context: Layer<menu_view::ContextMenu>,
     pending: Option<menu_view::PendingPick>,
@@ -266,6 +268,19 @@ impl HistoryView {
                 self.popups.author.leaving_since(),
                 "history-author-menu",
                 menu,
+            ));
+        }
+        if let Some((position, profile)) = self.popups.profile.shown() {
+            let activity = profile
+                .account
+                .as_ref()
+                .and_then(|account| self.photos.activity.get(&account.login));
+            let card = profile::render_profile_card(profile, activity, theme, cx);
+            layers.push(popover::menu_at(
+                "history-profile-card",
+                *position,
+                card,
+                self.popups.profile.leaving_since(),
             ));
         }
         if self.popups.pull.shown().is_some() {
@@ -430,6 +445,43 @@ mod tests {
             history.show_mode(Scope::Tips, cx);
             assert_eq!(history.shown_rows.len(), 1);
             assert!(history.shown_rows[0].parents.is_empty());
+        });
+    }
+
+    /// The card shows the GitHub name and login the lookup found, and the
+    /// address the commit was signed with.
+    #[gpui_kit::test]
+    fn an_authors_card_carries_their_github_account(cx: &mut gpui_kit::TestAppContext) {
+        let history = cx.new(HistoryView::new);
+        history.update(cx, |history, cx| {
+            let mut tip = commit("t1", "tip");
+            tip.author.name = "laptop".into();
+            tip.author.email = "Me@Example.org".into();
+            history
+                .photos
+                .names
+                .insert("me@example.org".into(), "Ana Ruiz".into());
+            history.photos.accounts.insert(
+                "me@example.org".into(),
+                crate::git::avatars::Account {
+                    login: "anaruiz".into(),
+                    location: Some("Lima".into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(history.author_name(&tip).as_ref(), "Ana Ruiz");
+
+            history.open_profile(
+                &tip,
+                gpui_kit::point(gpui_kit::px(1.0), gpui_kit::px(2.0)),
+                cx,
+            );
+            let (_, profile) = history.popups.profile.shown().expect("card open");
+            assert_eq!(profile.name.as_ref(), "Ana Ruiz");
+            let account = profile.account.as_ref().expect("account");
+            assert_eq!(account.login, "anaruiz");
+            assert_eq!(account.location.as_deref(), Some("Lima"));
+            assert_eq!(profile.email.as_ref(), "Me@Example.org");
         });
     }
 }

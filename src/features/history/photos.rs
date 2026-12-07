@@ -1,5 +1,7 @@
 //! Pictures for the history: each author's photo beside their commits, and
-//! each remote owner's on the remote's badges.
+//! each remote owner's on the remote's badges. The same lookup brings each
+//! author's name from their GitHub profile, which the history shows in place
+//! of the name their commits were signed with.
 //!
 //! Lookups (the forge, then Gravatar, behind a disk cache) run in the
 //! background. Until one lands, or when offline, the initials or the forge's
@@ -9,16 +11,25 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::{Context, Image, Task};
+use gpui_kit::{Context, Image, SharedString, Task};
 
 use super::HistoryView;
-use super::cells::sniff_image_format;
-use crate::git::{GitRemote, avatars};
+use super::cells::{history_author_name, sniff_image_format};
+use crate::git::github_activity::Activity;
+use crate::git::{Commit, GitRemote, avatars};
 
 #[derive(Default)]
 pub(super) struct Photos {
     /// By lowercase email.
     pub authors: HashMap<String, Arc<Image>>,
+    /// By lowercase email: the name on the author's GitHub profile.
+    pub names: HashMap<String, SharedString>,
+    /// By lowercase email: the author's GitHub account and profile.
+    pub accounts: HashMap<String, avatars::Account>,
+    /// By login: what an account has been doing, asked for when its card
+    /// first opens.
+    pub activity: HashMap<String, Activity>,
+    pub activity_task: Option<Task<()>>,
     pub authors_task: Option<Task<()>>,
     /// By remote name.
     pub remotes: HashMap<String, Arc<Image>>,
@@ -37,6 +48,16 @@ pub(super) fn email_key(email: &str) -> String {
 }
 
 impl HistoryView {
+    /// The name to show for a commit's author: their GitHub profile's, once
+    /// it is known, or the one the commit was signed with.
+    pub(super) fn author_name(&self, commit: &Commit) -> SharedString {
+        self.photos
+            .names
+            .get(&email_key(&commit.author.email))
+            .cloned()
+            .unwrap_or_else(|| history_author_name(&commit.author.name))
+    }
+
     /// Look up the photos of authors on screen that have none yet.
     pub(super) fn want_author_photos(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.checkout.shown.clone() else {
@@ -64,11 +85,19 @@ impl HistoryView {
                 if history.checkout.shown.as_deref() != Some(root.as_str()) {
                     return;
                 }
-                for (email, path) in found {
+                for (email, path) in found.photos {
                     if let Some(image) = load_image(&path) {
                         history.photos.authors.entry(email).or_insert(image);
                     }
                 }
+                for (email, name) in found.names {
+                    history.photos.names.insert(email, name.into());
+                }
+                history.photos.accounts.extend(found.accounts);
+                // A search for the name now shown has more to find.
+                history
+                    .search
+                    .rematch(&history.shown_rows, &history.photos.names);
                 cx.notify();
             })
             .ok();

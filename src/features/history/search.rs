@@ -2,6 +2,7 @@
 //! find card, which marks the matching rows where they are and steps between
 //! them; and the button that switches to the branch tips.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use gpui_kit::{
     Stateful, Subscription, Window, div, prelude::*, px,
 };
 
+use super::photos::email_key;
 use super::{HistoryView, Scope, WORKTREE_ROW};
 use crate::git::Commit;
 use crate::ui::chrome;
@@ -43,9 +45,10 @@ impl Search {
         !self.query.trim().is_empty()
     }
 
-    /// Find the query in `rows` again. The arrows stay on the commit they
+    /// Find the query in `rows` again, `names` being the GitHub names shown
+    /// for authors, by lowercase email. The arrows stay on the commit they
     /// were on if it still matches; otherwise they go to the first hit.
-    pub fn rematch(&mut self, rows: &[Commit]) {
+    pub fn rematch(&mut self, rows: &[Commit], names: &HashMap<String, SharedString>) {
         let was_on = self
             .at
             .and_then(|at| self.hits.get(at))
@@ -54,7 +57,12 @@ impl Search {
         self.hits = if self.active() {
             rows.iter()
                 .enumerate()
-                .filter(|(_, c)| c.sha != WORKTREE_ROW && history_search_hit(&self.query, c))
+                .filter(|(_, c)| {
+                    let shown = names
+                        .get(&email_key(&c.author.email))
+                        .map(|name| name.as_ref());
+                    c.sha != WORKTREE_ROW && history_search_hit(&self.query, c, shown)
+                })
                 .map(|(row, _)| row)
                 .collect()
         } else {
@@ -91,7 +99,7 @@ impl HistoryView {
         }
         self.search.query = query;
         self.search.at = None;
-        self.search.rematch(&self.shown_rows);
+        self.search.rematch(&self.shown_rows, &self.photos.names);
         if let Some(&first) = self.search.hits.first() {
             self.list.scroll_to_reveal_item(first);
         }
@@ -146,16 +154,21 @@ pub(super) fn history_search_ranges(query: &str, text: &str) -> Vec<Range<usize>
 }
 
 /// Whether a commit matches: its sha starts with the query, or its subject
-/// or author contains it. Only text that can be highlighted counts.
-pub(super) fn history_search_hit(query: &str, commit: &Commit) -> bool {
+/// or author contains it — the name it was signed with, or `shown`, the one
+/// the history shows for them. Only text that can be highlighted counts.
+pub(super) fn history_search_hit(query: &str, commit: &Commit, shown: Option<&str>) -> bool {
     let query = query.trim();
     if query.is_empty() {
         return false;
     }
     commit.sha.to_lowercase().starts_with(&query.to_lowercase())
-        || [&commit.subject, &commit.author.name]
-            .iter()
-            .any(|text| !history_search_ranges(query, text).is_empty())
+        || [
+            &commit.subject,
+            &commit.author.name,
+            shown.unwrap_or_default(),
+        ]
+        .iter()
+        .any(|text| !history_search_ranges(query, text).is_empty())
 }
 
 /// A square toolbar button that washes in on hover. Pressing it does not
@@ -600,11 +613,15 @@ mod tests {
             ..Commit::default()
         };
         for hit in ["A1B2", "ESTRUC", "ruiz"] {
-            assert!(history_search_hit(hit, &commit), "{hit}");
+            assert!(history_search_hit(hit, &commit, None), "{hit}");
         }
         // Scattered letters are not a hit: there would be nothing to mark.
         for miss in ["estrcz", "b2c3", ""] {
-            assert!(!history_search_hit(miss, &commit), "{miss:?}");
+            assert!(!history_search_hit(miss, &commit, None), "{miss:?}");
         }
+        // The GitHub name shown for the author is searched too.
+        assert!(history_search_hit("marta r", &commit, Some("Marta R.")));
+        assert!(!history_search_hit("octo", &commit, None));
+        assert!(history_search_hit("octo", &commit, Some("Octocat")));
     }
 }

@@ -193,9 +193,10 @@ impl HistoryView {
                         // A line as tall as the disc centres the letter.
                         .line_height(px(PHOTO))
                         .text_color(color)
-                        .child(history_author_initial(&history_author_name(
-                            commit.as_ref().map_or("", |c| c.author.name.as_str()),
-                        ))),
+                        .child(history_author_initial(&match commit.as_ref() {
+                            Some(commit) => self.author_name(commit),
+                            None => history_author_name(""),
+                        })),
                 ),
             }
         };

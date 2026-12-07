@@ -2,15 +2,17 @@
 //!
 //! Git stores a name and an email address and nothing else, so a face has to
 //! be asked for elsewhere. A repository on GitHub asks GitHub — its commits
-//! name each author's account, and the account has a real profile photo. A
-//! LOCAL repository asks GitHub nothing. Whoever GitHub does not place — and
+//! name each author's account, and the account has a real profile photo and
+//! the name its owner chose, which the history shows in place of whatever
+//! name each machine signed with. A LOCAL repository asks GitHub nothing. Whoever GitHub does not place — and
 //! everyone in a local repository — gets Gravatar's `d=retro`, which never
 //! 404s because it synthesizes an identicon from the address.
 //!
 //! Two caches on disk make this a once-per-machine cost. The images, keyed by
-//! the URL they came from, and `index.json`, which remembers which photo each
-//! author was placed with — so a history that was resolved once paints its
-//! faces on the next launch without a single request. GitHub calls carry the
+//! the URL they came from, and `accounts.json`, which remembers which account
+//! each author was placed with and its name — so a history that was resolved
+//! once paints its faces and names on the next launch without a single
+//! request. GitHub calls carry the
 //! token of the environment or of the `gh` CLI session, without which a
 //! private repository's commits answer 404.
 //!
@@ -55,29 +57,53 @@ pub fn cache_dir() -> PathBuf {
     crate::settings::avatars_dir()
 }
 
-/// Resolve photographs for these authors, returning the file each one landed
-/// in, by lowercased email.
+/// What [`resolve`] found, by lowercased email.
+#[derive(Debug, Default)]
+pub struct Resolved {
+    /// The file each author's photo landed in.
+    pub photos: HashMap<String, PathBuf>,
+    /// The name on each author's GitHub profile, or their login when the
+    /// profile has none. Only authors GitHub placed are here.
+    pub names: HashMap<String, String>,
+    /// The account of each author GitHub placed, with what its profile says.
+    pub accounts: HashMap<String, Account>,
+}
+
+impl Resolved {
+    /// Record an author as `account`: its name, and its photo, which is
+    /// asked for by the login.
+    fn place(&mut self, email: &str, account: &Account, cache_dir: &Path) {
+        let name = account
+            .name
+            .clone()
+            .unwrap_or_else(|| account.login.clone());
+        self.names.insert(email.to_string(), name);
+        self.accounts.insert(email.to_string(), account.clone());
+        if let Some(path) = cache(&github_photo_url(&account.login), cache_dir) {
+            self.photos.insert(email.to_string(), path);
+        }
+    }
+}
+
+/// Resolve photographs and names for these authors.
 ///
 /// In order, per author:
 /// 1. **The index on disk** — who was already placed, on any earlier run. A
 ///    placed author costs no request, ever again.
-/// 2. **A `users.noreply.github.com` address**, which names its account id
-///    and so its photo, with no API call at all.
+/// 2. **A `users.noreply.github.com` address**, which names its account, with
+///    no API call at all.
 /// 3. **GitHub**: the repository's recent commits in one request, then one
 ///    `?author=<email>` query for each author those did not cover — so an
-///    author who only appears deep in the history still gets their photo.
-///    With no GitHub remote, a token-backed search across GitHub.
-/// 4. **Gravatar's identicon** for whoever GitHub does not know.
+///    author who only appears deep in the history is still placed.
+///
+/// A placed account gives the photo, by its login, and the profile's name.
+/// **Gravatar's identicon** is the photo of whoever GitHub does not know.
 ///
 /// Best effort throughout: a source that is unreachable, unauthorized or
 /// rate-limited leaves that author for next time rather than recording them
-/// as having no photo.
-pub fn resolve(
-    repo_path: &Path,
-    authors: &[AuthorRef],
-    cache_dir: &Path,
-) -> HashMap<String, PathBuf> {
-    let mut resolved = HashMap::new();
+/// as unknown.
+pub fn resolve(repo_path: &Path, authors: &[AuthorRef], cache_dir: &Path) -> Resolved {
+    let mut resolved = Resolved::default();
     if authors.is_empty() {
         return resolved;
     }
@@ -87,11 +113,11 @@ pub fn resolve(
     // A repository with no GitHub remote is local: nothing in it is GitHub's
     // to answer for, so every author gets their Gravatar.
     let Some((owner, repo)) = github_remote(repo_path) else {
-        gravatar_avatars(authors, cache_dir, &mut resolved);
+        gravatar_avatars(authors, cache_dir, &mut resolved.photos);
         return resolved;
     };
     let now = unix_now();
-    let mut index = PhotoIndex::load(cache_dir);
+    let mut index = AccountIndex::load(cache_dir);
     let mut pending: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for email in authors.iter().map(|email| normalize(email)) {
@@ -99,52 +125,61 @@ pub fn resolve(
             continue;
         }
         match index.lookup(&email, now) {
-            Known::Photo(url) => match cache(&url, cache_dir) {
-                Some(path) => {
-                    resolved.insert(email, path);
-                }
-                None => pending.push(email),
-            },
-            Known::NoPhoto => {}
+            Known::Account(account) => resolved.place(&email, &account, cache_dir),
+            Known::NoAccount => {}
             Known::Unknown => pending.push(email),
         }
     }
 
-    let mut answers: HashMap<String, Option<String>> = HashMap::new();
-    pending.retain(|email| match github_noreply_url(email) {
-        Some(url) => {
-            answers.insert(email.clone(), Some(url));
+    let mut logins: HashMap<String, Option<String>> = HashMap::new();
+    pending.retain(|email| match noreply_login(email) {
+        Some(login) => {
+            logins.insert(email.clone(), Some(login));
             false
         }
         None => true,
     });
     if !pending.is_empty() {
-        github_repo_avatars(&owner, &repo, &pending, &mut answers);
+        github_repo_logins(&owner, &repo, &pending, &mut logins);
     }
-    for (email, answer) in answers {
-        match answer {
-            Some(url) => {
-                if let Some(path) = cache(&url, cache_dir) {
-                    index.put(&email, Some(url), now);
-                    resolved.insert(email, path);
-                }
+    // By login: one person behind several addresses is asked about once.
+    let mut profiles: HashMap<String, Option<Account>> = HashMap::new();
+    for (email, login) in logins {
+        let Some(login) = login else {
+            index.put(&email, None, now);
+            continue;
+        };
+        let answered = profiles
+            .entry(login.clone())
+            .or_insert_with(|| profile(&login))
+            .clone();
+        // A profile that did not answer is asked again next time; the photo
+        // and the login still show now.
+        let account = match answered {
+            Some(account) => {
+                index.put(&email, Some(account.clone()), now);
+                account
             }
-            None => index.put(&email, None, now),
-        }
+            None => Account {
+                login,
+                ..Account::default()
+            },
+        };
+        resolved.place(&email, &account, cache_dir);
     }
     index.save(cache_dir);
 
-    gravatar_avatars(authors, cache_dir, &mut resolved);
+    gravatar_avatars(authors, cache_dir, &mut resolved.photos);
     resolved
 }
 
 /// Serializes [`resolve`] across the process.
 static RESOLVE_LOCK: Mutex<()> = Mutex::new(());
 
-/// How long "GitHub has no photo for this address" is believed before it is
-/// asked again: long enough that a history is not re-queried every launch,
-/// short enough that a new account shows up within the week.
-const NO_PHOTO_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// How long "GitHub knows no account for this address" is believed before
+/// it is asked again: long enough that a history is not re-queried every
+/// launch, short enough that a new account shows up within the week.
+const NO_ACCOUNT_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -153,32 +188,58 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
+/// A GitHub account an address belongs to, and what its public profile
+/// says. A field its owner left blank is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    pub login: String,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub public_repos: Option<u64>,
+    #[serde(default)]
+    pub followers: Option<u64>,
+}
+
 /// What the index knows about one address.
 #[derive(Debug, PartialEq, Eq)]
 enum Known {
-    Photo(String),
-    NoPhoto,
+    Account(Account),
+    NoAccount,
     Unknown,
 }
 
-/// Which photo each author was placed with, kept beside the images:
-/// `index.json`, lowercased email → the photo's URL, or `null` for an address
+/// Which account each author was placed with, kept beside the images:
+/// `accounts.json`, lowercased email → the account, or `null` for an address
 /// GitHub was asked about and does not know.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct PhotoIndex {
+struct AccountIndex {
     authors: HashMap<String, IndexEntry>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct IndexEntry {
-    url: Option<String>,
+    account: Option<Account>,
     /// Unix seconds of the answer.
     at: u64,
+    /// Which [`ENTRY_VERSION`] wrote it. An account from an older one lacks
+    /// fields the card shows, and is asked about again.
+    #[serde(default)]
+    version: u32,
 }
 
-impl PhotoIndex {
+/// The version of what an index entry records. Raise it when [`Account`]
+/// gains a field, so entries written without it are asked about again.
+const ENTRY_VERSION: u32 = 1;
+
+impl AccountIndex {
     fn path(cache_dir: &Path) -> PathBuf {
-        cache_dir.join("index.json")
+        cache_dir.join("accounts.json")
     }
 
     fn load(cache_dir: &Path) -> Self {
@@ -190,17 +251,27 @@ impl PhotoIndex {
 
     fn lookup(&self, email: &str, now: u64) -> Known {
         match self.authors.get(email) {
-            Some(IndexEntry { url: Some(url), .. }) => Known::Photo(url.clone()),
-            Some(IndexEntry { url: None, at }) if now.saturating_sub(*at) < NO_PHOTO_TTL_SECS => {
-                Known::NoPhoto
-            }
+            Some(IndexEntry {
+                account: Some(account),
+                version,
+                ..
+            }) if *version >= ENTRY_VERSION => Known::Account(account.clone()),
+            Some(IndexEntry {
+                account: None, at, ..
+            }) if now.saturating_sub(*at) < NO_ACCOUNT_TTL_SECS => Known::NoAccount,
             _ => Known::Unknown,
         }
     }
 
-    fn put(&mut self, email: &str, url: Option<String>, now: u64) {
-        self.authors
-            .insert(email.to_string(), IndexEntry { url, at: now });
+    fn put(&mut self, email: &str, account: Option<Account>, now: u64) {
+        self.authors.insert(
+            email.to_string(),
+            IndexEntry {
+                account,
+                at: now,
+                version: ENTRY_VERSION,
+            },
+        );
     }
 
     /// Write beside the target and rename, like the images: a half-written
@@ -220,17 +291,36 @@ impl PhotoIndex {
     }
 }
 
-/// `12345+octocat@users.noreply.github.com` names its own photo: the number
-/// is the account id the CDN serves by.
-fn github_noreply_url(email: &str) -> Option<String> {
+/// `12345+octocat@users.noreply.github.com`, or the older
+/// `octocat@users.noreply.github.com`, names its account.
+fn noreply_login(email: &str) -> Option<String> {
     let local = email.strip_suffix("@users.noreply.github.com")?;
-    let (id, _) = local.split_once('+')?;
-    if id.is_empty() || !id.chars().all(|character| character.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!(
-        "https://avatars.githubusercontent.com/u/{id}?s={AVATAR_SIZE}"
-    ))
+    let login = match local.split_once('+') {
+        Some((id, login))
+            if !id.is_empty() && id.chars().all(|character| character.is_ascii_digit()) =>
+        {
+            login
+        }
+        Some(_) => return None,
+        None => local,
+    };
+    is_login(login).then(|| login.to_string())
+}
+
+/// A GitHub login: letters, digits and inner hyphens, at most 39. It goes
+/// into URLs, and it comes from remote input or an address anyone can write.
+fn is_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && !login.starts_with('-')
+        && login
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
+/// The photo of a GitHub account, by its login. `github.com/<login>.png`
+/// answers for people and organizations alike, without the API.
+fn github_photo_url(login: &str) -> String {
+    format!("https://github.com/{login}.png?size={AVATAR_SIZE}")
 }
 
 /// The GitHub repository `origin` points at, if it points at one.
@@ -251,21 +341,19 @@ fn on_github(remote_url: &str) -> Option<(String, String)> {
 /// GitHub, or offline: the badge then draws the forge's mark.
 pub fn remote_owner_avatar(remote_url: &str, cache_dir: &Path) -> Option<PathBuf> {
     let (owner, _) = on_github(remote_url)?;
-    cache(
-        &format!("https://github.com/{owner}.png?size={AVATAR_SIZE}"),
-        cache_dir,
-    )
+    cache(&github_photo_url(&owner), cache_dir)
 }
 
-/// Photographs from the repository's own commits on GitHub.
+/// The accounts behind these addresses, from the repository's own commits
+/// on GitHub.
 ///
 /// The recent commits first, in one request, because that answer carries
 /// every author on it. Then one `?author=<email>` query per author it did not
 /// place: GitHub filters a repository's commits by author address, which is
 /// what finds someone who only appears far down the history. An `answers`
-/// entry of `None` is a real "no photo"; an author left out was not answered
-/// (network, rate limit, no access) and is asked again next time.
-fn github_repo_avatars(
+/// entry of `None` is a real "no account"; an author left out was not
+/// answered (network, rate limit, no access) and is asked again next time.
+fn github_repo_logins(
     owner: &str,
     repo: &str,
     pending: &[String],
@@ -275,18 +363,16 @@ fn github_repo_avatars(
     let recent = format!("https://api.github.com/repos/{owner}/{repo}/commits?per_page=100");
     let Some(rows) = get_json::<Vec<GitHubCommit>>(&recent) else {
         // The repository itself did not answer: private without a token, or
-        // offline. Nothing here is known to have no photo.
+        // offline. Nothing here is known to have no account.
         return;
     };
     for row in rows {
         let email = normalize(&row.commit.author.email);
         if wanted.contains(email.as_str())
             && !answers.contains_key(&email)
-            && let Some(url) = row
-                .author
-                .and_then(|author| sized_avatar(&author.avatar_url))
+            && let Some(login) = row.login()
         {
-            answers.insert(email, Some(url));
+            answers.insert(email, Some(login));
         }
     }
     for email in pending {
@@ -300,24 +386,15 @@ fn github_repo_avatars(
         let Some(rows) = get_json::<Vec<GitHubCommit>>(&url) else {
             continue;
         };
-        let photo = rows
-            .into_iter()
-            .next()
-            .and_then(|row| row.author)
-            .and_then(|author| sized_avatar(&author.avatar_url));
-        answers.insert(email.clone(), photo);
+        let login = rows.into_iter().next().and_then(|row| row.login());
+        answers.insert(email.clone(), login);
     }
 }
 
-/// GitHub's photo URL at the size the node draws — and only if it is on
-/// GitHub's avatar CDN: the URL is remote input, so it is pinned to the host
-/// it should be on rather than trusted for its scheme alone.
-fn sized_avatar(avatar_url: &str) -> Option<String> {
-    if !avatar_url.starts_with("https://avatars.githubusercontent.com/") {
-        return None;
-    }
-    let separator = if avatar_url.contains('?') { '&' } else { '?' };
-    Some(format!("{avatar_url}{separator}s={AVATAR_SIZE}"))
+/// `login`'s public profile, or `None` when GitHub did not answer.
+fn profile(login: &str) -> Option<Account> {
+    let profile = get_json::<GitHubProfile>(&format!("https://api.github.com/users/{login}"))?;
+    Some(profile.into_account(login))
 }
 
 /// A GitHub API GET, parsed. `None` for any failure — the callers treat that
@@ -489,9 +566,47 @@ struct GitHubCommit {
     commit: GitHubCommitMetadata,
 }
 
+impl GitHubCommit {
+    /// The account GitHub linked the commit to, if the login is well formed.
+    fn login(self) -> Option<String> {
+        self.author
+            .map(|author| author.login.to_ascii_lowercase())
+            .filter(|login| is_login(login))
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct GitHubUser {
-    avatar_url: String,
+    login: String,
+}
+
+#[derive(serde::Deserialize)]
+struct GitHubProfile {
+    name: Option<String>,
+    bio: Option<String>,
+    company: Option<String>,
+    location: Option<String>,
+    public_repos: Option<u64>,
+    followers: Option<u64>,
+}
+
+impl GitHubProfile {
+    /// The profile as an [`Account`], blank fields as `None`.
+    fn into_account(self, login: &str) -> Account {
+        let filled = |text: Option<String>| {
+            text.map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        Account {
+            login: login.to_string(),
+            name: filled(self.name),
+            bio: filled(self.bio),
+            company: filled(self.company),
+            location: filled(self.location),
+            public_repos: self.public_repos,
+            followers: self.followers,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -591,6 +706,7 @@ mod tests {
         let emails = vec!["test@example.com".to_string()];
         let resolved = resolve(repo.path(), &emails, dir.path());
         let path = resolved
+            .photos
             .get("test@example.com")
             .expect("every author lands somewhere");
         assert!(std::fs::metadata(path).expect("the file").len() > 0);
@@ -608,49 +724,109 @@ mod tests {
     }
 
     #[test]
-    fn a_noreply_address_names_its_own_photo() {
+    fn a_noreply_address_names_its_account() {
         assert_eq!(
-            github_noreply_url("12345+octocat@users.noreply.github.com").as_deref(),
-            Some("https://avatars.githubusercontent.com/u/12345?s=40")
+            noreply_login("12345+octocat@users.noreply.github.com").as_deref(),
+            Some("octocat")
         );
-        assert_eq!(github_noreply_url("octocat@users.noreply.github.com"), None);
-        assert_eq!(github_noreply_url("person@example.com"), None);
-    }
-
-    #[test]
-    fn only_githubs_avatar_cdn_is_trusted() {
         assert_eq!(
-            sized_avatar("https://avatars.githubusercontent.com/u/1?v=4").as_deref(),
-            Some("https://avatars.githubusercontent.com/u/1?v=4&s=40")
+            noreply_login("octocat@users.noreply.github.com").as_deref(),
+            Some("octocat")
         );
-        assert_eq!(sized_avatar("https://evil.example.com/u/1"), None);
+        assert_eq!(noreply_login("12a+octocat@users.noreply.github.com"), None);
         assert_eq!(
-            sized_avatar("http://avatars.githubusercontent.com/u/1"),
+            noreply_login("12345+bad/login@users.noreply.github.com"),
             None
         );
+        assert_eq!(noreply_login("person@example.com"), None);
     }
 
     #[test]
-    fn the_index_remembers_photos_for_good_and_absences_for_a_week() {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let mut index = PhotoIndex::default();
-        index.put(
-            "with@x.com",
-            Some("https://avatars.githubusercontent.com/u/1".into()),
-            1_000,
+    fn only_a_well_formed_login_goes_into_a_url() {
+        assert!(is_login("octo-cat9"));
+        assert!(!is_login(""));
+        assert!(!is_login("-octocat"));
+        assert!(!is_login("octo/cat"));
+        assert!(!is_login(&"a".repeat(40)));
+        assert_eq!(
+            github_photo_url("octocat"),
+            format!("https://github.com/octocat.png?size={AVATAR_SIZE}")
         );
+    }
+
+    #[test]
+    fn the_index_remembers_accounts_for_good_and_absences_for_a_week() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let account = Account {
+            login: "octocat".into(),
+            name: Some("The Octocat".into()),
+            followers: Some(3),
+            ..Account::default()
+        };
+        let mut index = AccountIndex::default();
+        index.put("with@x.com", Some(account.clone()), 1_000);
         index.put("without@x.com", None, 1_000);
         index.save(dir.path());
 
-        let index = PhotoIndex::load(dir.path());
-        let later = 1_000 + NO_PHOTO_TTL_SECS + 1;
-        assert_eq!(
-            index.lookup("with@x.com", later),
-            Known::Photo("https://avatars.githubusercontent.com/u/1".into())
-        );
-        assert_eq!(index.lookup("without@x.com", 1_001), Known::NoPhoto);
+        let index = AccountIndex::load(dir.path());
+        let later = 1_000 + NO_ACCOUNT_TTL_SECS + 1;
+        assert_eq!(index.lookup("with@x.com", later), Known::Account(account));
+        assert_eq!(index.lookup("without@x.com", 1_001), Known::NoAccount);
         assert_eq!(index.lookup("without@x.com", later), Known::Unknown);
         assert_eq!(index.lookup("never@x.com", 1_001), Known::Unknown);
+    }
+
+    /// An account written before the profile's fields were kept is asked
+    /// about again, or its card would stay without them for good.
+    #[test]
+    fn an_account_from_an_older_index_is_asked_again() {
+        let old = r#"{"authors":{"a@x.com":{"account":{"login":"octocat","name":"The Octocat"},"at":1000}}}"#;
+        let index: AccountIndex = serde_json::from_str(old).expect("parses");
+        assert_eq!(index.lookup("a@x.com", 1_001), Known::Unknown);
+    }
+
+    #[test]
+    fn a_profiles_blank_fields_are_none() {
+        let profile = GitHubProfile {
+            name: Some("  ".into()),
+            bio: Some(" Builds things \n".into()),
+            company: None,
+            location: Some("Lima".into()),
+            public_repos: Some(12),
+            followers: None,
+        };
+        let account = profile.into_account("octocat");
+        assert_eq!(account.login, "octocat");
+        assert_eq!(account.name, None);
+        assert_eq!(account.bio.as_deref(), Some("Builds things"));
+        assert_eq!(account.location.as_deref(), Some("Lima"));
+        assert_eq!(account.public_repos, Some(12));
+    }
+
+    #[test]
+    fn a_placed_account_gives_its_name_or_its_login() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let mut resolved = Resolved::default();
+        let named = Account {
+            login: "octocat".into(),
+            name: Some("The Octocat".into()),
+            ..Account::default()
+        };
+        let blank = Account {
+            login: "hubot".into(),
+            ..Account::default()
+        };
+        // Photos are cached first, so nothing reaches the network.
+        for login in ["octocat", "hubot"] {
+            let file = dir.path().join(cache_name(&github_photo_url(login)));
+            std::fs::write(file, b"image bytes").expect("write");
+        }
+        resolved.place("a@x.com", &named, dir.path());
+        resolved.place("b@x.com", &blank, dir.path());
+        assert_eq!(resolved.names["a@x.com"], "The Octocat");
+        assert_eq!(resolved.names["b@x.com"], "hubot");
+        assert_eq!(resolved.accounts["b@x.com"].login, "hubot");
+        assert!(resolved.photos.contains_key("a@x.com"));
     }
 
     #[test]
